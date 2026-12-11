@@ -1,0 +1,90 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "User profile and account information",
+      "type": "object",
+      "properties": {
+        "display_name": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "shopper",
+            "brand",
+            "admin"
+          ]
+        },
+        "language": {
+          "type": "string",
+          "enum": [
+            "en",
+            "bem",
+            "nya"
+          ]
+        },
+        "main_gbuzz_balance": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "display_name",
+        "role"
+      ]
+    },
+    "Receipt": {
+      "title": "Receipt",
+      "description": "Verified consumer purchase receipt",
+      "type": "object",
+      "properties": {
+        "merchant_name": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "total_kwacha": {
+          "type": "number"
+        },
+        "juzzup_awarded": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "approved",
+            "under_review",
+            "rejected"
+          ]
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "merchant_name",
+        "status",
+        "userId"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User profile document"
+    },
+    "/receipts/{receiptId}": {
+      "schema": "Receipt",
+      "description": "User receipts collection"
+    }
+  }
+}
