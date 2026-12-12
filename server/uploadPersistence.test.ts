@@ -7,6 +7,7 @@ import { createDatabase, checkpointDb, ensure24HourBroadcastSchedule } from './d
 import { writeAuditLog } from './ledger.ts';
 import { safeDeleteUnreferencedUpload } from './musicCatalog.ts';
 import { writeTrackSidecarMetadata } from './audio.ts';
+import { addImagesToAdvertPool, buildRadioEcosystemSnapshot, listAdvertImagePool } from './advertsPool.ts';
 import { detectZambianCarrier } from '../src/utils/zambiaPhone.ts';
 
 test('Uploaded tracks and topic script_guidance persist cleanly across WAL checkpoint, close, and reopen', () => {
@@ -440,6 +441,113 @@ test('Custom AI-created adverts remain intact without recreating MTN or other de
 
     db2.close();
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Bulk music pool tracks and advert pool images survive admin logout, re-login, and server restart', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zoin-bulk-auth-persist-'));
+  const dbPath = path.join(tmpDir, 'bulk-auth-persist.db');
+  const uploadsDir = path.join(tmpDir, 'uploads');
+  fs.mkdirSync(path.join(uploadsDir, 'music'), { recursive: true });
+  fs.mkdirSync(path.join(uploadsDir, 'adverts'), { recursive: true });
+  const prevUploadsEnv = process.env.ZOIN_UPLOADS_DIR;
+  process.env.ZOIN_UPLOADS_DIR = uploadsDir;
+
+  try {
+    const db1 = createDatabase(dbPath);
+    const adminRow = db1.prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1").get() as
+      | { id: number }
+      | undefined;
+    const adminId = adminRow?.id || 1;
+
+    // 1. Admin logs in with session token
+    const sessionToken1 = 'admin-session-1';
+    db1.prepare("INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, datetime('now', '+7 days'))").run(
+      sessionToken1,
+      adminId
+    );
+
+    // 2. Admin bulk-uploads 2 music tracks (files + sidecars + tracks table)
+    const trackFixtures = [
+      { artist: 'Yo Maps', title: 'Kondwa', file: 'std_bulk_kondwa.m4a', genre: 'Zed Afro-Pop' },
+      { artist: 'Pompi', title: 'Stronger', file: 'std_bulk_stronger.m4a', genre: 'Gospel' },
+    ];
+    for (const item of trackFixtures) {
+      const audioUrl = `/uploads/music/${item.file}`;
+      fs.writeFileSync(path.join(uploadsDir, 'music', item.file), Buffer.alloc(4096, 5));
+      writeTrackSidecarMetadata(audioUrl, uploadsDir, {
+        title: item.title,
+        artistName: item.artist,
+        artistCity: 'Lusaka',
+        genre: item.genre,
+        uploadedBy: adminId,
+      });
+      const artId = Number(
+        db1
+          .prepare('INSERT INTO artists (name, city, genre, bio) VALUES (?, ?, ?, ?)')
+          .run(item.artist, 'Lusaka', item.genre, 'Zambian artist profile')
+          .lastInsertRowid
+      );
+      db1
+        .prepare(
+          `INSERT INTO tracks (artist_id, title, duration_sec, bpm, motif, audio_url, genre, uploaded_by, status)
+           VALUES (?, ?, 210, 108, 'copperbelt', ?, ?, ?, 'approved')`
+        )
+        .run(artId, item.title, audioUrl, item.genre, adminId);
+    }
+
+    // 3. Admin bulk-uploads 3 advert images to Adverts Pool
+    const advertUrls = ['adv_pool_1.png', 'adv_pool_2.png', 'adv_pool_3.png'].map((name) => {
+      fs.writeFileSync(path.join(uploadsDir, 'adverts', name), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+      return `/uploads/adverts/${name}`;
+    });
+    const addedPool = addImagesToAdvertPool(
+      db1,
+      adminId,
+      advertUrls.map((url, idx) => ({
+        imageUrl: url,
+        label: `Promo Pack #${idx + 1}`,
+        brandHint: 'Trade Kings',
+      }))
+    );
+    assert.equal(addedPool.length, 3);
+
+    // 4. Admin logs out (deletes only their session token, matching POST /api/auth/logout)
+    db1.prepare('DELETE FROM sessions WHERE token = ?').run(sessionToken1);
+    checkpointDb(db1);
+    db1.close();
+
+    // 5. Server restarts & admin logs back in with a new session
+    const db2 = createDatabase(dbPath);
+    const sessionToken2 = 'admin-session-2';
+    db2.prepare("INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, datetime('now', '+7 days'))").run(
+      sessionToken2,
+      adminId
+    );
+
+    const snapshot = buildRadioEcosystemSnapshot(db2);
+    const loadedTitles = snapshot.musicPoolTracks.map((t) => t.title);
+    assert.ok(loadedTitles.includes('Kondwa'), 'Bulk track Kondwa must remain in Music Pool after logout & restart');
+    assert.ok(loadedTitles.includes('Stronger'), 'Bulk track Stronger must remain in Music Pool after logout & restart');
+
+    const loadedPool = listAdvertImagePool(db2, { status: 'all', limit: 200 });
+    assert.equal(loadedPool.length, 3, 'All 3 bulk advert pool images must remain after logout & restart');
+    for (const url of advertUrls) {
+      assert.equal(
+        fs.existsSync(path.join(uploadsDir, url.replace(/^\/uploads\//, ''))),
+        true,
+        `Uploaded advert image ${url} must remain on disk`
+      );
+    }
+
+    db2.close();
+  } finally {
+    if (prevUploadsEnv === undefined) {
+      delete process.env.ZOIN_UPLOADS_DIR;
+    } else {
+      process.env.ZOIN_UPLOADS_DIR = prevUploadsEnv;
+    }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

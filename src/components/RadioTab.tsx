@@ -34,7 +34,7 @@ import {
   ChevronUp,
   X,
 } from 'lucide-react';
-import { BootstrapResponse, RadioAdvert, RadioChannel, Track } from '../types';
+import { BootstrapResponse, MainNewsClusteredStoryClient, RadioAdvert, RadioChannel, Track } from '../types';
 import { normalizeCanonicalGenre } from '../../shared/musicGenres';
 import { reportNetworkDisruption, reportNetworkRecovered } from '../hooks/usePWAInstall';
 import { RadioBroadcastLoadingOverlay } from './RadioBroadcastLoadingOverlay';
@@ -100,14 +100,18 @@ interface PodcastEpisodeState {
   title: string;
   summary: string;
   interactionMode: 'ai_dual' | 'ai_live_interview';
+  isMainNews15Min?: boolean;
   coverImageUrl: string | null;
   hostOneName: string;
   hostTwoName: string | null;
   dualHost: boolean;
   audioBase64: string;
   part2AudioBase64: string | null;
+  part3AudioBase64?: string | null;
   commercialAudioBase64: string | null;
+  commercial2AudioBase64?: string | null;
   commercialAdvertId: number | null;
+  commercial2AdvertId?: number | null;
   durationSec: number;
   sources: Array<{ title: string; uri: string }>;
   nextTopicTitle: string | null;
@@ -119,7 +123,7 @@ interface InterviewTurnEntry {
   text: string;
 }
 
-type PodcastStage = 'part1' | 'commercial' | 'part2' | 'transition';
+type PodcastStage = 'part1' | 'commercial' | 'part2' | 'commercial2' | 'part3' | 'transition';
 
 type CoverDeckSlide =
   | {
@@ -361,6 +365,19 @@ export const RadioTab = forwardRef<RadioControllerHandle, RadioTabProps>(({
 
   const isMusicChannel = activeChannel ? activeChannel.format === 'music_mix' : true;
   const isPodcastChannel = activeChannel ? activeChannel.format === 'podcast_talk' : false;
+  const isMainNewsChannel = Boolean(
+    activeChannel?.slug === 'zoin-main-news' || episodeInfo?.isMainNews15Min
+  );
+  const mainNewsBulletin = data.radio.mainNewsBulletin;
+  const [mainNewsDeskFilter, setMainNewsDeskFilter] = useState<'all' | 'Zambia' | 'Africa' | 'World'>('all');
+  const [readingStoryKey, setReadingStoryKey] = useState<string | null>(null);
+  const [activeReadCitation, setActiveReadCitation] = useState<{
+    headline: string;
+    primaryOutlet: string;
+    corroboratingOutlets: string[];
+    scriptText: string;
+    sourceUrl: string | null;
+  } | null>(null);
 
   const displayedTopic = useMemo(() => {
     if (!activeChannel) return null;
@@ -472,6 +489,7 @@ export const RadioTab = forwardRef<RadioControllerHandle, RadioTabProps>(({
   }, [callPhase, callStartedAtMs]);
 
   // Automatically refresh bootstrap when Lusaka CAT crosses an hour boundary (:00)
+  const lastNewsLoadedHourRef = useRef<number | null>(null);
   useEffect(() => {
     if (catHourOverride !== null) return;
     const serverHour = data.broadcast24h?.currentCatHour;
@@ -482,6 +500,21 @@ export const RadioTab = forwardRef<RadioControllerHandle, RadioTabProps>(({
       onRefresh();
     }
   }, [catHourOverride, data.broadcast24h?.currentCatHour, syncedCatHour, onRefresh]);
+
+  // If tuned into Zoin Main News Channel when :00 CAT strikes, immediately fetch the fresh top-of-the-hour bulletin
+  useEffect(() => {
+    if (!isPlaying || activeChannel?.slug !== 'zoin-main-news') {
+      lastNewsLoadedHourRef.current = syncedCatHour;
+      return;
+    }
+    if (lastNewsLoadedHourRef.current !== null && lastNewsLoadedHourRef.current !== syncedCatHour) {
+      lastNewsLoadedHourRef.current = syncedCatHour;
+      void startChannelPodcastEpisode(activeChannel, { offset: 0 });
+    } else {
+      lastNewsLoadedHourRef.current = syncedCatHour;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncedCatHour, isPlaying, activeChannel?.slug]);
 
   const getSyncedChannelScheduleBlock = (channelSlug: string) => {
     const b24 = data.broadcast24h;
@@ -895,7 +928,7 @@ export const RadioTab = forwardRef<RadioControllerHandle, RadioTabProps>(({
   // Auto-cycle Cover-Flow deck on music channel (or gently every 14s when podcast isn't explicitly on a commercial spot)
   useEffect(() => {
     if (coverDeck.length <= 1 || radioView !== 'playing') return;
-    if (isPodcastChannel && podcastStage === 'commercial') return;
+    if (isPodcastChannel && (podcastStage === 'commercial' || podcastStage === 'commercial2')) return;
     const activeGalleryLen =
       activeSlide?.kind === 'advert' ? getAdvertGalleryImages(activeSlide.advert).length : 1;
     const ms = isPodcastChannel
@@ -1494,7 +1527,11 @@ export const RadioTab = forwardRef<RadioControllerHandle, RadioTabProps>(({
     if (stage === 'part2') {
       setDeckIndex(0);
       if (!ep.part2AudioBase64) {
-        playPodcastEpisodeStage(channel, ep, 'transition');
+        if (ep.commercial2AudioBase64 || ep.part3AudioBase64) {
+          playPodcastEpisodeStage(channel, ep, ep.commercial2AudioBase64 ? 'commercial2' : 'part3');
+        } else {
+          playPodcastEpisodeStage(channel, ep, 'transition');
+        }
         return;
       }
       const p2El = new Audio(`data:audio/wav;base64,${ep.part2AudioBase64}`);
@@ -1507,6 +1544,25 @@ export const RadioTab = forwardRef<RadioControllerHandle, RadioTabProps>(({
       const finishPart2 = () => {
         setIsDuckingForVoice(false);
         if (!isPlayingRef.current || activeChannelIdRef.current !== channel.id) return;
+        const hasStage4or5 =
+          channel.slug === 'zoin-main-news' ||
+          Boolean(ep.isMainNews15Min) ||
+          Boolean(ep.commercial2AudioBase64) ||
+          Boolean(ep.part3AudioBase64);
+        if (hasStage4or5) {
+          if (ep.commercial2AudioBase64 || (data.radio.adverts && data.radio.adverts.length > 0)) {
+            playStudioBumper('commercial', () => {
+              if (isPlayingRef.current && activeChannelIdRef.current === channel.id) {
+                playPodcastEpisodeStage(channel, ep, 'commercial2');
+              }
+            });
+          } else if (ep.part3AudioBase64) {
+            playPodcastEpisodeStage(channel, ep, 'part3');
+          } else {
+            playPodcastEpisodeStage(channel, ep, 'transition');
+          }
+          return;
+        }
         playPodcastEpisodeStage(channel, ep, 'transition');
       };
       p2El.onended = finishPart2;
@@ -1515,16 +1571,151 @@ export const RadioTab = forwardRef<RadioControllerHandle, RadioTabProps>(({
       return;
     }
 
-    // stage === 'transition' — brief station bumper at end of hour, then rotate cleanly to next Admin topic!
+    if (stage === 'commercial2') {
+      const adList = data.radio.adverts || [];
+      const fallbackAd = adList.find((a) => a.id !== ep.commercialAdvertId) || adList[1] || adList[0];
+      const matchedAd2 = ep.commercial2AdvertId
+        ? adList.find((a) => a.id === ep.commercial2AdvertId) || fallbackAd
+        : fallbackAd;
+      const adSlideIdx = matchedAd2
+        ? 1 + Math.max(0, adList.findIndex((a) => a.id === matchedAd2.id))
+        : 0;
+      if (adSlideIdx > 0) setDeckIndex(adSlideIdx);
+      setActivePresenterLabel(
+        matchedAd2 ? `Ad Break 2 · ${matchedAd2.brandName}` : 'Commercial Break 2'
+      );
+
+      if (matchedAd2) {
+        void fetch(`/api/radio/adverts/${matchedAd2.id}/track`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ event: 'impression' }),
+        }).catch(() => {});
+      }
+
+      const finishCommercial2 = () => {
+        setIsDuckingForVoice(false);
+        if (!isPlayingRef.current || activeChannelIdRef.current !== channel.id) return;
+        if (ep.part3AudioBase64) {
+          playPodcastEpisodeStage(channel, ep, 'part3');
+        } else {
+          playPodcastEpisodeStage(channel, ep, 'transition');
+        }
+      };
+
+      if (matchedAd2?.audioUrl || ep.commercial2AudioBase64) {
+        const ad2El = new Audio(
+          matchedAd2?.audioUrl ? matchedAd2.audioUrl : `data:audio/wav;base64,${ep.commercial2AudioBase64}`
+        );
+        ad2El.volume = callActiveRef.current ? bgRadioVolRef.current : 1.0;
+        voiceAudioRef.current = ad2El;
+        ad2El.onplaying = () => setIsDuckingForVoice(true);
+        ad2El.onended = finishCommercial2;
+        ad2El.onerror = finishCommercial2;
+        ad2El.play().catch(finishCommercial2);
+      } else {
+        stageTimeoutRef.current = window.setTimeout(finishCommercial2, 5000);
+      }
+      return;
+    }
+
+    if (stage === 'part3') {
+      setDeckIndex(0);
+      if (!ep.part3AudioBase64) {
+        playPodcastEpisodeStage(channel, ep, 'transition');
+        return;
+      }
+      const p3El = new Audio(`data:audio/wav;base64,${ep.part3AudioBase64}`);
+      p3El.volume = callActiveRef.current ? bgRadioVolRef.current : 1.0;
+      voiceAudioRef.current = p3El;
+      p3El.onplaying = () => {
+        setIsDuckingForVoice(true);
+        hideBroadcastLoading();
+      };
+      const finishPart3 = () => {
+        setIsDuckingForVoice(false);
+        if (!isPlayingRef.current || activeChannelIdRef.current !== channel.id) return;
+        playPodcastEpisodeStage(channel, ep, 'transition');
+      };
+      p3El.onended = finishPart3;
+      p3El.onerror = finishPart3;
+      p3El.play().catch(finishPart3);
+      return;
+    }
+
+    // stage === 'transition' — brief station bumper at end of hour, then rotate cleanly!
     setDeckIndex(0);
-    setActivePresenterLabel('Next Hourly Topic Up Next');
+    setActivePresenterLabel(
+      channel.slug === 'zoin-main-news'
+        ? '15m News Complete · Back to Live Music'
+        : 'Next Hourly Topic Up Next'
+    );
     playStudioBumper('hour_end', () => {
       if (!isPlayingRef.current || activeChannelIdRef.current !== channel.id) return;
+      if (channel.slug === 'zoin-main-news') {
+        const musicCh = channels.find((c) => c.format === 'music_mix');
+        if (musicCh) {
+          setFeedback('15-minute Zoin Main News complete. Returning to live music until the next top-of-hour (:00 CAT).');
+          handleSelectChannel(musicCh);
+          return;
+        }
+      }
       const nextOff = topicOffsetRef.current + 1;
       setTopicOffset(nextOff);
       setSelectedTopicIdOverride(undefined);
       void startChannelPodcastEpisode(channel, { offset: nextOff });
     });
+  };
+
+  const handleReadNewsStoryAloud = async (
+    story: MainNewsClusteredStoryClient,
+    storyKey: string
+  ) => {
+    if (readingStoryKey) return;
+    setReadingStoryKey(storyKey);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/radio/main-news/read-story', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          headline: story.headline,
+          summary: story.summary,
+          primaryOutlet: story.primaryOutlet,
+          corroboratingOutlets: story.corroboratingOutlets,
+          region: story.region,
+          url: story.sources?.[0]?.uri || undefined,
+        }),
+      });
+      const out = (await res.json()) as {
+        presenterName?: string;
+        primaryOutlet?: string;
+        corroboratingOutlets?: string[];
+        sourceUrl?: string | null;
+        scriptText?: string;
+        audioBase64?: string;
+        error?: string;
+      };
+      if (!res.ok || !out.audioBase64) {
+        setFeedback(out.error || 'Unable to read this web article aloud right now.');
+        return;
+      }
+      setActiveReadCitation({
+        headline: story.headline,
+        primaryOutlet: out.primaryOutlet || story.primaryOutlet,
+        corroboratingOutlets: out.corroboratingOutlets || story.corroboratingOutlets,
+        scriptText: out.scriptText || story.summary,
+        sourceUrl: out.sourceUrl || story.sources?.[0]?.uri || null,
+      });
+      if (out.scriptText) {
+        setDjSpokenCaption(out.scriptText);
+      }
+      playInteractivePresenterAudio(out.audioBase64, out.presenterName || 'Chipo Bwalya');
+    } catch {
+      setFeedback('Could not load audible web news reader right now.');
+    } finally {
+      setReadingStoryKey(null);
+    }
   };
 
   const startChannelPodcastEpisode = async (
@@ -2899,6 +3090,68 @@ export const RadioTab = forwardRef<RadioControllerHandle, RadioTabProps>(({
         </div>
       )}
 
+      {/* Zoin Main News Top-of-the-Hour (:00–:15 CAT · 15m) Audible Web Reader Alert Bar */}
+      {radioView === 'playing' && mainNewsBulletin?.channelId && (
+        (() => {
+          const isNewsHourLive = syncedCatMinute < 15;
+          const minsLeft = isNewsHourLive ? Math.max(1, 15 - syncedCatMinute) : 0;
+          const newsChannelObj = channels.find((c) => c.id === mainNewsBulletin.channelId) || null;
+          if (!isNewsHourLive && !isMainNewsChannel) return null;
+
+          return (
+            <div className="w-full max-w-5xl mx-auto px-4 pb-1.5 shrink-0">
+              <div
+                className={`rounded-xl border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                  isNewsHourLive
+                    ? 'bg-red-500/15 border-red-400/45 text-red-100'
+                    : 'bg-white/5 border-white/15 text-white/85'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider shrink-0 ${
+                      isNewsHourLive ? 'bg-red-500 text-white' : 'bg-white/15 text-amber-200'
+                    }`}
+                  >
+                    {isNewsHourLive ? `On Air :00–:15 · ${minsLeft}m left` : '15m Top-of-Hour'}
+                  </span>
+                  <span className="font-semibold truncate">
+                    Zoin Main News ({mainNewsBulletin.hourWindow}) · Zambia → Ad 1 → Africa → Ad 2 → World
+                  </span>
+                  {mainNewsBulletin.scrapedOutlets.length > 0 && (
+                    <span className="hidden md:inline text-[11px] text-white/65 shrink-0">
+                      · Reading {mainNewsBulletin.scrapedOutlets.length} major web channels
+                    </span>
+                  )}
+                </div>
+
+                {!isMainNewsChannel && newsChannelObj ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleSelectChannel(newsChannelObj);
+                      if (!isPlaying) {
+                        setIsPlaying(true);
+                        startAudioEngine(newsChannelObj, { offset: 0 });
+                      }
+                    }}
+                    className="min-h-[30px] px-3 rounded-lg bg-red-500 hover:bg-red-400 text-white font-bold text-[11px] shrink-0"
+                  >
+                    Tune Into Live 15m News
+                  </button>
+                ) : (
+                  <span className="text-[11px] font-mono-num text-amber-200 shrink-0">
+                    {isNewsHourLive
+                      ? 'Audible Web News Reader Live'
+                      : `On-demand replay · Next on dot ${mainNewsBulletin.nextHourWindow}`}
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        })()
+      )}
+
       {/* Main Content */}
       <main className="flex-1 w-full max-w-5xl mx-auto px-4 py-1.5 flex flex-col justify-center">
         {radioView === 'playing' && (
@@ -3207,12 +3460,29 @@ export const RadioTab = forwardRef<RadioControllerHandle, RadioTabProps>(({
                   : activeTrack?.title || show?.title || 'Zoin Live Music Mix'}
               </h1>
 
-              {/* Podcast Hourly Timeline Stage Pills + Status */}
+              {/* Podcast / 15m News Hourly Timeline Stage Pills + Status */}
               {isPodcastChannel && (
                 <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
-                  {(['part1', 'commercial', 'part2'] as const).map((stg, idx) => {
+                  {(isMainNewsChannel
+                    ? (['part1', 'commercial', 'part2', 'commercial2', 'part3'] as const)
+                    : (['part1', 'commercial', 'part2'] as const)
+                  ).map((stg, idx) => {
                     const active = podcastStage === stg;
-                    const label = stg === 'part1' ? 'Part 1 Topic' : stg === 'commercial' ? 'Commercial Spot' : 'Part 2 Topic';
+                    const label = isMainNewsChannel
+                      ? stg === 'part1'
+                        ? 'Zambia Desk'
+                        : stg === 'commercial'
+                        ? 'Ad Slot 1'
+                        : stg === 'part2'
+                        ? 'Africa Desk'
+                        : stg === 'commercial2'
+                        ? 'Ad Slot 2'
+                        : 'World Desk'
+                      : stg === 'part1'
+                      ? 'Part 1 Topic'
+                      : stg === 'commercial'
+                      ? 'Commercial Spot'
+                      : 'Part 2 Topic';
                     return (
                       <button
                         key={stg}
@@ -3221,7 +3491,9 @@ export const RadioTab = forwardRef<RadioControllerHandle, RadioTabProps>(({
                         onClick={() => handleJumpPodcastStage(stg)}
                         className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all disabled:opacity-45 ${
                           active
-                            ? 'bg-amber-400/20 border-amber-400 text-amber-200'
+                            ? isMainNewsChannel
+                              ? 'bg-red-500/25 border-red-400 text-red-100'
+                              : 'bg-amber-400/20 border-amber-400 text-amber-200'
                             : 'bg-white/5 border-white/10 text-white/60 hover:text-white'
                         }`}
                       >
@@ -3229,7 +3501,7 @@ export const RadioTab = forwardRef<RadioControllerHandle, RadioTabProps>(({
                       </button>
                     );
                   })}
-                  {(activeChannel?.topics?.length || 0) > 1 && (
+                  {!isMainNewsChannel && (activeChannel?.topics?.length || 0) > 1 && (
                     <button
                       type="button"
                       onClick={() => handleSwitchTopic({ delta: 1 })}
@@ -3425,6 +3697,139 @@ export const RadioTab = forwardRef<RadioControllerHandle, RadioTabProps>(({
                   {invitedGuest.status.toUpperCase()}
                 </span>
               </div>
+            )}
+
+            {/* Interactive Web News Reader (Shown on Zoin Main News Channel — audible reading + exact source attribution) */}
+            {isMainNewsChannel && mainNewsBulletin && (
+              <section className="w-full max-w-2xl rounded-2xl bg-[#161020] border border-red-400/25 p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <Newspaper className="h-3.5 w-3.5 text-red-400" />
+                      <span>Interactive Web News Reader · Picked Sources Stated Aloud</span>
+                    </div>
+                    <p className="text-[11px] text-white/60">
+                      Every headline is read aloud from published reports across major web channels—tap any story to hear it read with its source.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {(['all', 'Zambia', 'Africa', 'World'] as const).map((desk) => (
+                      <button
+                        key={desk}
+                        type="button"
+                        onClick={() => setMainNewsDeskFilter(desk)}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-colors ${
+                          mainNewsDeskFilter === desk
+                            ? 'bg-red-500/25 border-red-400 text-red-100'
+                            : 'bg-white/5 border-white/10 text-white/65 hover:text-white'
+                        }`}
+                      >
+                        {desk === 'all' ? 'All Desks' : desk}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {activeReadCitation && (
+                  <div className="rounded-xl bg-emerald-500/10 border border-emerald-400/35 p-3 space-y-1 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-emerald-300 flex items-center gap-1.5">
+                        <Volume2 className="h-3.5 w-3.5" />
+                        <span>Picked from {activeReadCitation.primaryOutlet}</span>
+                      </span>
+                      {activeReadCitation.sourceUrl && (
+                        <a
+                          href={activeReadCitation.sourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300 hover:underline"
+                        >
+                          <span>Read Original</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-white/85 leading-relaxed">{activeReadCitation.scriptText}</div>
+                  </div>
+                )}
+
+                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                  {([
+                    ...(mainNewsDeskFilter === 'all' || mainNewsDeskFilter === 'Zambia'
+                      ? mainNewsBulletin.zambiaStories || []
+                      : []),
+                    ...(mainNewsDeskFilter === 'all' || mainNewsDeskFilter === 'Africa'
+                      ? mainNewsBulletin.africaStories || []
+                      : []),
+                    ...(mainNewsDeskFilter === 'all' || mainNewsDeskFilter === 'World'
+                      ? mainNewsBulletin.worldStories || []
+                      : []),
+                  ] as MainNewsClusteredStoryClient[]).map((story, idx) => {
+                    const sKey = `${story.region}-${idx}-${story.headline.slice(0, 18)}`;
+                    const isReadingThis = readingStoryKey === sKey;
+                    const primaryUrl = story.sources?.[0]?.uri || null;
+                    return (
+                      <div
+                        key={sKey}
+                        className="rounded-xl bg-[#0D0A14] border border-white/10 p-3 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                            <span className="px-1.5 py-0.5 rounded bg-red-500/20 border border-red-400/35 text-red-200 font-bold uppercase">
+                              {story.region}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-amber-400/15 border border-amber-400/30 text-amber-200 font-semibold">
+                              Picked from: {story.primaryOutlet}
+                            </span>
+                            {story.corroboratingOutlets.length > 1 && (
+                              <span className="text-white/50 truncate">
+                                +{story.corroboratingOutlets.length - 1} other outlet
+                                {story.corroboratingOutlets.length - 1 === 1 ? '' : 's'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs font-bold text-white leading-snug">{story.headline}</div>
+                          <p className="text-[11px] text-white/65 line-clamp-2 leading-snug">{story.summary}</p>
+                        </div>
+
+                        <div className="flex sm:flex-col items-center sm:items-end gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={readingStoryKey !== null}
+                            onClick={() => void handleReadNewsStoryAloud(story, sKey)}
+                            className="min-h-[30px] px-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+                          >
+                            {isReadingThis ? (
+                              <RefreshCw className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Volume2 className="h-3 w-3" />
+                            )}
+                            <span>{isReadingThis ? 'Reading...' : 'Read Aloud'}</span>
+                          </button>
+                          {primaryUrl && (
+                            <a
+                              href={primaryUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-[28px] px-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-[10px] font-semibold text-white/80 inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <span>Source</span>
+                              <ExternalLink className="h-2.5 w-2.5" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {(mainNewsBulletin.zambiaStories?.length || 0) === 0 &&
+                    (mainNewsBulletin.africaStories?.length || 0) === 0 &&
+                    (mainNewsBulletin.worldStories?.length || 0) === 0 && (
+                      <div className="text-xs text-white/55 text-center py-3">
+                        Scraped web news stories will appear here as soon as the hourly bulletin completes refresh.
+                      </div>
+                    )}
+                </div>
+              </section>
             )}
 
             {/* Interactive Live AI Radio Presenter Console (Available on ALL Channels) */}
@@ -3799,18 +4204,26 @@ export const RadioTab = forwardRef<RadioControllerHandle, RadioTabProps>(({
                                   : 'AI+AI Podcast'}
                               </span>
                             </div>
-                            {chSchedule && (
+                            {(chSchedule || ch.slug === 'zoin-main-news') && (
                               <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between text-[10px] font-mono-num">
                                 <span
                                   className={`px-2 py-0.5 rounded-md border backdrop-blur-sm font-bold ${
-                                    chIsLiveNow
+                                    ch.slug === 'zoin-main-news'
+                                      ? syncedCatMinute < 15
+                                        ? 'bg-red-500/80 border-red-300/70 text-white'
+                                        : 'bg-black/70 border-red-400/45 text-red-200'
+                                      : chIsLiveNow
                                       ? 'bg-emerald-500/30 border-emerald-400/60 text-emerald-100'
                                       : 'bg-black/65 border-white/15 text-amber-200'
                                   }`}
                                 >
-                                  {chIsLiveNow
-                                    ? `LIVE NOW · ${chSchedule.timeWindowLabel}`
-                                    : `Clock ${syncedCatTimeStr} · Slot ${chSchedule.timeWindowLabel}`}
+                                  {ch.slug === 'zoin-main-news'
+                                    ? syncedCatMinute < 15
+                                      ? `LIVE NOW · :00–:15 CAT (15m)`
+                                      : `Every Hr :00–:15 CAT (15m)`
+                                    : chIsLiveNow
+                                    ? `LIVE NOW · ${chSchedule?.timeWindowLabel}`
+                                    : `Clock ${syncedCatTimeStr} · Slot ${chSchedule?.timeWindowLabel}`}
                                 </span>
                               </div>
                             )}
@@ -4597,7 +5010,35 @@ export const RadioTab = forwardRef<RadioControllerHandle, RadioTabProps>(({
                 Close & Return to Radio
               </button>
             </div>
-            <ZoinPartyRooms data={data} lowData={lowData} onSelectTrack={() => {}} />
+            <ZoinPartyRooms
+              data={data}
+              token={token}
+              lowData={lowData}
+              onOpenAuth={(m) => onOpenAuth(m)}
+              onSelectTrack={(track) => {
+                const musicCh = channels.find((c) => c.format === 'music_mix') || activeChannel || null;
+                const idx = rotationTracks.findIndex((t) => t.id === track.id);
+                const nextOffset = idx >= 0 ? idx - scheduledBaseIdx : 0;
+                const alreadyMusicSelected = Boolean(
+                  musicCh && activeChannel?.id === musicCh.id && activeTrack?.id === track.id
+                );
+
+                if (musicCh) {
+                  activeChannelIdRef.current = musicCh.id;
+                  setSelectedChannelId(musicCh.id);
+                }
+                setTrackOffset(nextOffset);
+                setRadioView('playing');
+                setShowPartyRoomsModal(false);
+                setIsPlaying(true);
+                isPlayingRef.current = true;
+
+                if (alreadyMusicSelected) {
+                  lastPlayedTrackIdRef.current = track.id;
+                  startMusicBedForTrack(track, 0, false);
+                }
+              }}
+            />
           </div>
         </div>
       )}

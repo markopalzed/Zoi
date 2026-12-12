@@ -94,6 +94,7 @@ export interface RadioChannelTopic {
   title: string;
   topicBrief: string;
   scriptGuidance?: string | null;
+  durationMinutes?: number;
   hourSlot: string | null;
   interactionMode: 'ai_dual' | 'ai_live_interview' | null;
   coverImageUrl: string | null;
@@ -295,12 +296,70 @@ export interface RadioChannel {
     title: string;
     summary: string;
     interactionMode?: 'ai_dual' | 'ai_live_interview';
+    isMainNews15Min?: boolean;
     durationSec: number;
     hasAudio: boolean;
     hasPart2Audio?: boolean;
+    hasPart3Audio?: boolean;
     hasCommercialAudio?: boolean;
+    hasCommercial2Audio?: boolean;
     commercialAdvertId?: number | null;
+    commercial2AdvertId?: number | null;
   } | null;
+}
+
+export interface MainNewsBulletinBootstrap {
+  channelId: number | null;
+  hourIndex: number;
+  hourWindow: string;
+  nextHourWindow: string;
+  isLiveWindowNow: boolean;
+  minutesRemainingInWindow: number;
+  durationMinutes: number;
+  title: string;
+  summary: string;
+  scrapedOutlets: string[];
+  sources: Array<{ title: string; uri: string }>;
+  zambiaHeadlines: string[];
+  africaHeadlines: string[];
+  worldHeadlines: string[];
+  zambiaStories?: MainNewsClusteredStoryClient[];
+  africaStories?: MainNewsClusteredStoryClient[];
+  worldStories?: MainNewsClusteredStoryClient[];
+  advert1: { id: number | null; brandName: string; title: string; claimCode: string | null } | null;
+  advert2: { id: number | null; brandName: string; title: string; claimCode: string | null } | null;
+  generatedAt: string | null;
+}
+
+export interface MainNewsClusteredStoryClient {
+  region: 'Zambia' | 'Africa' | 'World';
+  headline: string;
+  summary: string;
+  primaryOutlet: string;
+  corroboratingOutlets: string[];
+  sources: Array<{ title: string; uri: string }>;
+}
+
+export interface MainNewsStatusClient {
+  channelId: number;
+  channelSlug: 'zoin-main-news';
+  hourIndex: number;
+  hourWindow: string;
+  editionKey: string;
+  durationMinutes: 15;
+  generatedAt: string;
+  title: string;
+  summary: string;
+  presenterOneName: string;
+  presenterTwoName: string;
+  zambiaStories: MainNewsClusteredStoryClient[];
+  africaStories: MainNewsClusteredStoryClient[];
+  worldStories: MainNewsClusteredStoryClient[];
+  scrapedOutlets: string[];
+  rawArticleCount: number;
+  usedGeminiSynthesis: boolean;
+  advert1: { id: number | null; brandName: string; title: string; claimCode: string | null };
+  advert2: { id: number | null; brandName: string; title: string; claimCode: string | null };
 }
 
 export interface RadioShow {
@@ -340,6 +399,10 @@ export interface MusicDaypartRecord {
   shuffleMode: boolean;
   isActive: boolean;
   sortOrder: number;
+  presenterName?: string | null;
+  presenterVoice?: string | null;
+  cohostName?: string | null;
+  cohostVoice?: string | null;
 }
 
 export interface LiveMusicScheduleState {
@@ -355,6 +418,14 @@ export interface LiveMusicScheduleState {
   currentTrackIndex: number;
   trackElapsedSec: number;
   nextTrackId: number | null;
+  activePresenterName?: string;
+  activePresenterVoice?: string;
+  activeCohostName?: string | null;
+  activeCohostVoice?: string | null;
+  stationPresenterName?: string;
+  stationPresenterVoice?: string;
+  stationCohostName?: string | null;
+  stationCohostVoice?: string | null;
   dayparts?: MusicDaypartRecord[];
 }
 
@@ -609,6 +680,7 @@ export interface BootstrapResponse {
     radioPresenters?: RadioPresenterOption[];
     playlistQueue?: number[];
     musicSchedule?: LiveMusicScheduleState;
+    mainNewsBulletin?: MainNewsBulletinBootstrap;
   };
   artists: Artist[];
   tracks: Track[];

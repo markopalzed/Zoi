@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import {
@@ -250,6 +252,75 @@ export function createAuthAndPhoneRouters(deps: AuthRouterDeps) {
     const token = createSession(user.id);
     setSessionCookie(req, res, token);
     res.json({ token, user: getUserByToken(token) });
+  });
+
+  authRouter.post('/firebase-google', authRateLimiter, async (req, res) => {
+    try {
+      const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
+      if (!idToken) {
+        res.status(400).json({ error: 'Firebase ID token is required' });
+        return;
+      }
+
+      const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+      if (!fs.existsSync(configPath)) {
+        res.status(503).json({ error: 'Firebase configuration missing on server' });
+        return;
+      }
+      const fbConfig = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { apiKey?: string };
+      if (!fbConfig.apiKey) {
+        res.status(503).json({ error: 'Firebase API key unavailable' });
+        return;
+      }
+
+      const lookupRes = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(fbConfig.apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        }
+      );
+      const lookupData = (await lookupRes.json().catch(() => ({}))) as {
+        users?: Array<{
+          localId?: string;
+          email?: string;
+          emailVerified?: boolean;
+          displayName?: string;
+        }>;
+        error?: { message?: string };
+      };
+      const fbUser = lookupData.users?.[0];
+      if (!lookupRes.ok || !fbUser?.email || fbUser.emailVerified === false) {
+        res.status(401).json({ error: lookupData.error?.message || 'Unable to verify Google account' });
+        return;
+      }
+
+      const cleanEmail = fbUser.email.trim().toLowerCase();
+      let existing = db
+        .prepare(`SELECT id FROM users WHERE lower(email) = ? LIMIT 1`)
+        .get(cleanEmail) as { id: number } | undefined;
+
+      if (!existing) {
+        const displayName = (fbUser.displayName || cleanEmail.split('@')[0] || 'Zoin Listener').trim().slice(0, 80);
+        const { hash, salt } = await hashPasswordAsync(crypto.randomBytes(24).toString('hex'));
+        const qrToken = `ZOIN-USR-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+        const ins = db
+          .prepare(
+            `INSERT INTO users (display_name, email, phone, phone_verified, role, password_hash, password_salt, qr_token)
+             VALUES (?, ?, NULL, 0, 'shopper', ?, ?, ?)`
+          )
+          .run(displayName, cleanEmail, hash, salt, qrToken);
+        existing = { id: Number(ins.lastInsertRowid) };
+      }
+
+      const token = createSession(existing.id);
+      setSessionCookie(req, res, token);
+      checkpointDb(db);
+      res.json({ token, user: getUserByToken(token) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Google sign-in failed' });
+    }
   });
 
   authRouter.post('/logout', requireAuth, (req: AuthRequest, res) => {

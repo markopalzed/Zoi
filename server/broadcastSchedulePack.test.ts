@@ -122,10 +122,10 @@ test('Database seeds 24h broadcast schedule, verified bulletins, and MTN advert 
       .get(VERIFIED_DEC_2026_FACTS[0].headline) as { c: number };
     assert.equal(bozBulletins.c, 1, 'Verified bulletin should never be duplicated');
 
-    const mtnAdverts = db
-      .prepare(`SELECT COUNT(*) as c FROM radio_adverts WHERE claim_code = 'MTNZOIN'`)
+    const demoAdverts = db
+      .prepare(`SELECT COUNT(*) as c FROM radio_adverts WHERE claim_code IN ('BOOMZOIN', 'ZAMFRESH', 'MTNZOIN')`)
       .get() as { c: number };
-    assert.equal(mtnAdverts.c, 1, 'MTN Zambia advert should be seeded once');
+    assert.equal(demoAdverts.c, 0, 'No starter demo adverts should be auto-seeded');
 
     assert.equal(getEffectiveCatHourOverride(db), null);
     db.prepare(`UPDATE settings SET value = '14' WHERE key = 'broadcast_cat_hour_override'`).run();

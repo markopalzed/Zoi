@@ -48,50 +48,11 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { LiveMusicScheduleState, RadioChannelTopic, RadioRateCard } from '../types';
+import { LiveMusicScheduleState, RadioChannelTopic, RadioRateCard, UserProfile } from '../types';
 import { LiveMusicSchedulePanel } from './LiveMusicSchedulePanel';
 import { CANONICAL_MUSIC_GENRES } from '../../shared/musicGenres';
-
-const STAGED_AD_DRAFT_STORAGE_KEY = 'zoin_admin_staged_ad_draft_v1';
-
-interface StagedAdvertDraft {
-  adTopic?: string;
-  adBrand?: string;
-  adTitle?: string;
-  adBody?: string;
-  adImageUrl?: string;
-  adImageUrls?: string[];
-  adMatchedGenres?: string[];
-  adMusicCorrelationNote?: string;
-  adVoiceoverScript?: string;
-  adImageFitSummary?: string;
-  adCode?: string;
-  adReward?: string;
-  adCampId?: string;
-  adSources?: Array<{ title: string; uri: string }>;
-  adDraftPrompt?: string;
-}
-
-function loadStagedAdvertDraft(): StagedAdvertDraft {
-  if (typeof window === 'undefined') return {};
-  try {
-    const raw = window.sessionStorage.getItem(STAGED_AD_DRAFT_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as StagedAdvertDraft;
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function clearStagedAdvertDraftStorage() {
-  if (typeof window === 'undefined') return;
-  try {
-    window.sessionStorage.removeItem(STAGED_AD_DRAFT_STORAGE_KEY);
-  } catch {
-    // ignore storage errors
-  }
-}
+import { MusicUploader } from './MusicUploader';
+import { AiAdvertStudio } from './AiAdvertStudio';
 
 export interface AdminTrackItem {
   id: number;
@@ -140,6 +101,7 @@ export interface AdminChannelItem {
   active_listeners?: number | null;
   music_interval_sec: number;
   is_active: number;
+  approval_status?: 'pending_review' | 'approved' | 'needs_edit';
   sort_order: number;
   episodes_count: number;
   topics?: RadioChannelTopic[];
@@ -163,6 +125,8 @@ export interface AdminAdvertItem {
   juzzup_reward: number;
   claims_count: number;
   is_active: number;
+  approval_status?: 'pending_review' | 'approved' | 'needs_edit';
+  target_channel_slugs?: string[];
 }
 
 export interface AdminTrackStats {
@@ -239,6 +203,7 @@ interface BulkUploadRow {
 
 interface RadioAdminWorkspaceProps {
   token: string;
+  user?: UserProfile | null;
   overview: RadioAdminOverviewData;
   busy: boolean;
   callAdmin: (url: string, method?: string, body?: unknown, successText?: string) => Promise<unknown>;
@@ -246,6 +211,7 @@ interface RadioAdminWorkspaceProps {
   onRefreshGlobal: () => void;
   onReportMessage: (msg: string | null) => void;
   onReportError: (err: string | null) => void;
+  onOpenAuth?: (mode: 'admin') => void;
 }
 
 const CLIENT_UUID_RE =
@@ -363,6 +329,7 @@ const CHANNEL_ACCENT_SWATCHES = ['#10B981', '#F59E0B', '#FB923C', '#38BDF8', '#A
 
 export const RadioAdminWorkspace: React.FC<RadioAdminWorkspaceProps> = ({
   token,
+  user,
   overview,
   busy,
   callAdmin,
@@ -370,6 +337,7 @@ export const RadioAdminWorkspace: React.FC<RadioAdminWorkspaceProps> = ({
   onRefreshGlobal,
   onReportMessage,
   onReportError,
+  onOpenAuth,
 }) => {
   const [section, setSectionState] = useState<'stations' | 'music' | 'schedule' | 'topics' | 'adverts'>(() => {
     try {
@@ -500,53 +468,6 @@ export const RadioAdminWorkspace: React.FC<RadioAdminWorkspaceProps> = ({
   const [confirmDeleteTopicId, setConfirmDeleteTopicId] = useState<number | null>(null);
 
   // ==================== ADVERTS & ON-DEMAND SHOW STATE ====================
-  const initialStagedAd = useMemo(() => loadStagedAdvertDraft(), []);
-  const [adTopic, setAdTopic] = useState(() => initialStagedAd.adTopic || '');
-  const [adBrand, setAdBrand] = useState(() => initialStagedAd.adBrand || '');
-  const [adTitle, setAdTitle] = useState(() => initialStagedAd.adTitle || '');
-  const [adBody, setAdBody] = useState(() => initialStagedAd.adBody || '');
-  const [adImageUrl, setAdImageUrl] = useState(() => initialStagedAd.adImageUrl || '');
-  const [adImageUrls, setAdImageUrls] = useState<string[]>(() =>
-    Array.isArray(initialStagedAd.adImageUrls) ? initialStagedAd.adImageUrls.filter(Boolean).slice(0, 8) : []
-  );
-  const [adUploadingImages, setAdUploadingImages] = useState(false);
-  const [adManualUrlInput, setAdManualUrlInput] = useState('');
-  const [adMatchedGenres, setAdMatchedGenres] = useState<string[]>(() =>
-    Array.isArray(initialStagedAd.adMatchedGenres) ? initialStagedAd.adMatchedGenres : []
-  );
-  const [adMusicCorrelationNote, setAdMusicCorrelationNote] = useState(
-    () => initialStagedAd.adMusicCorrelationNote || ''
-  );
-  const [adVoiceoverScript, setAdVoiceoverScript] = useState(() => initialStagedAd.adVoiceoverScript || '');
-  const [adSynthesizeAudio, setAdSynthesizeAudio] = useState(false);
-  const [adImageFitSummary, setAdImageFitSummary] = useState(() => initialStagedAd.adImageFitSummary || '');
-  const [adCode, setAdCode] = useState(() => initialStagedAd.adCode || '');
-  const [adReward, setAdReward] = useState(() => initialStagedAd.adReward || '1');
-  const [adCampId, setAdCampId] = useState(() => initialStagedAd.adCampId || '');
-  const [adSources, setAdSources] = useState<Array<{ title: string; uri: string }>>(() =>
-    Array.isArray(initialStagedAd.adSources) ? initialStagedAd.adSources : []
-  );
-  const [adDraftPrompt, setAdDraftPrompt] = useState(() => initialStagedAd.adDraftPrompt || '');
-  const [adDrafting, setAdDrafting] = useState(false);
-  const [adAutoCreate, setAdAutoCreate] = useState(true);
-  const [adDraftBatch, setAdDraftBatch] = useState<
-    Array<{
-      brandName: string;
-      title: string;
-      body: string;
-      suggestedCode: string;
-      imageUrl: string;
-      galleryImageUrls?: string[];
-      matchedGenres?: string[];
-      musicCorrelationNote?: string;
-      voiceoverScript?: string;
-      imageFitSummary?: string;
-      imagePrompt?: string;
-      sourceUrls?: Array<{ title: string; uri: string }>;
-    }>
-  >([]);
-  const [adBatchPublished, setAdBatchPublished] = useState(false);
-  const [adStudioFeedback, setAdStudioFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [confirmDeleteAdvertId, setConfirmDeleteAdvertId] = useState<number | null>(null);
 
   const [radioShowTitle, setRadioShowTitle] = useState('The 17:00 MTN Drive Show');
@@ -572,67 +493,6 @@ export const RadioAdminWorkspace: React.FC<RadioAdminWorkspaceProps> = ({
       audioRef.current?.pause();
     };
   }, []);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const hasDraftContent = Boolean(
-      adTopic.trim() ||
-        adBrand.trim() ||
-        adTitle.trim() ||
-        adBody.trim() ||
-        adImageUrl.trim() ||
-        adImageUrls.length > 0 ||
-        adMatchedGenres.length > 0 ||
-        adMusicCorrelationNote.trim() ||
-        adVoiceoverScript.trim() ||
-        adImageFitSummary.trim() ||
-        adCode.trim() ||
-        adSources.length > 0 ||
-        adDraftPrompt.trim()
-    );
-    if (!hasDraftContent) {
-      clearStagedAdvertDraftStorage();
-      return;
-    }
-    try {
-      const payload: StagedAdvertDraft = {
-        adTopic,
-        adBrand,
-        adTitle,
-        adBody,
-        adImageUrl,
-        adImageUrls,
-        adMatchedGenres,
-        adMusicCorrelationNote,
-        adVoiceoverScript,
-        adImageFitSummary,
-        adCode,
-        adReward,
-        adCampId,
-        adSources,
-        adDraftPrompt,
-      };
-      window.sessionStorage.setItem(STAGED_AD_DRAFT_STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // ignore quota/private-mode errors
-    }
-  }, [
-    adTopic,
-    adBrand,
-    adTitle,
-    adBody,
-    adImageUrl,
-    adImageUrls,
-    adMatchedGenres,
-    adMusicCorrelationNote,
-    adVoiceoverScript,
-    adImageFitSummary,
-    adCode,
-    adReward,
-    adCampId,
-    adSources,
-    adDraftPrompt,
-  ]);
 
   // ==================== COMPUTED GRAPHICAL STATS & PAGINATION ====================
   const fetchPagedTracks = useCallback(
@@ -1918,290 +1778,6 @@ export const RadioAdminWorkspace: React.FC<RadioAdminWorkspaceProps> = ({
   };
 
   // ==================== ADVERTS HANDLERS ====================
-  const handleUploadBrandImages = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    onReportError(null);
-    onReportMessage(null);
-    setAdStudioFeedback(null);
-    setAdUploadingImages(true);
-    try {
-      const picked = Array.from(files).slice(0, Math.max(1, 8 - adImageUrls.length));
-      const uploaded: string[] = [];
-      for (const f of picked) {
-        const out = await uploadBinaryMedia(f, 'adverts');
-        if (out.url) uploaded.push(out.url);
-      }
-      if (uploaded.length > 0) {
-        setAdImageUrls((prev) => {
-          const merged = Array.from(new Set([...prev, ...uploaded])).slice(0, 8);
-          if (!adImageUrl.trim() && merged[0]) setAdImageUrl(merged[0]);
-          return merged;
-        });
-        const msgText = `Uploaded ${uploaded.length} brand image(s). Click "Analyze Images & Create Advert" to research online and post live.`;
-        setAdStudioFeedback({ type: 'ok', text: msgText });
-        onReportMessage(msgText);
-      }
-    } catch (e) {
-      const errText = e instanceof Error ? e.message : 'Brand image upload failed';
-      setAdStudioFeedback({ type: 'err', text: errText });
-      onReportError(errText);
-    } finally {
-      setAdUploadingImages(false);
-    }
-  };
-
-  const handleAddManualBrandImageUrl = () => {
-    const clean = adManualUrlInput.trim();
-    if (!clean) return;
-    if (!clean.startsWith('/') && !clean.startsWith('https://')) {
-      const errText = 'Enter a valid https:// or /uploads/ image URL.';
-      setAdStudioFeedback({ type: 'err', text: errText });
-      onReportError(errText);
-      return;
-    }
-    setAdImageUrls((prev) => {
-      const merged = Array.from(new Set([...prev, clean])).slice(0, 8);
-      if (!adImageUrl.trim() && merged[0]) setAdImageUrl(merged[0]);
-      return merged;
-    });
-    setAdManualUrlInput('');
-  };
-
-  const handleSetPrimaryBrandImage = (url: string) => {
-    setAdImageUrl(url);
-    setAdImageUrls((prev) => [url, ...prev.filter((u) => u !== url)]);
-  };
-
-  const handleRemoveBrandImage = (url: string) => {
-    setAdImageUrls((prev) => {
-      const next = prev.filter((u) => u !== url);
-      if (adImageUrl === url) {
-        setAdImageUrl(next[0] || '');
-      }
-      return next;
-    });
-  };
-
-  const toggleAdvertMatchedGenre = (genre: string) => {
-    setAdMatchedGenres((prev) =>
-      prev.includes(genre) ? prev.filter((g) => g !== genre) : [...prev, genre].slice(0, 5)
-    );
-  };
-
-  const handleDraftAdvertWithAI = async (autoCreateOverride?: boolean) => {
-    const combinedImages = Array.from(
-      new Set([...adImageUrls, ...(adImageUrl.trim() ? [adImageUrl.trim()] : [])])
-    ).slice(0, 8);
-    if (!adTopic.trim() && combinedImages.length === 0) {
-      const errText = 'Upload at least one brand image or enter a brand/product topic first.';
-      setAdStudioFeedback({ type: 'err', text: errText });
-      onReportError(errText);
-      return;
-    }
-    const shouldAutoCreate = autoCreateOverride ?? adAutoCreate;
-    onReportError(null);
-    onReportMessage(null);
-    setAdStudioFeedback(null);
-    setAdDrafting(true);
-    try {
-      const res = await fetch('/api/admin/adverts/ai-draft', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          topic: adTopic.trim() || undefined,
-          brandName: adBrand.trim() || undefined,
-          claimCode: adCode.trim() || undefined,
-          imageUrls: combinedImages,
-          targetGenres: adMatchedGenres,
-          autoCreate: shouldAutoCreate,
-          campaignId: adCampId ? Number(adCampId) : null,
-          juzzupReward: Number(adReward || 1),
-          synthesizeAudio: adSynthesizeAudio,
-        }),
-      });
-      const out = await parseJsonSafe(res);
-      if (!res.ok) throw new Error(String(out.error || 'AI advert drafting failed'));
-      type DraftItem = {
-        brandName: string;
-        title: string;
-        body: string;
-        suggestedCode: string;
-        imageUrl: string;
-        galleryImageUrls?: string[];
-        matchedGenres?: string[];
-        musicCorrelationNote?: string;
-        voiceoverScript?: string;
-        imageFitSummary?: string;
-        imagePrompt: string;
-        sourceUrls: Array<{ title: string; uri: string }>;
-      };
-      const draftsList = (
-        Array.isArray(out.drafts) && out.drafts.length > 0 ? out.drafts : [out.draft]
-      ) as DraftItem[];
-      const d = draftsList[0];
-      setAdDraftBatch(draftsList);
-      setAdBatchPublished(Boolean(out.created));
-
-      if (d) {
-        setAdBrand(d.brandName);
-        setAdTitle(d.title);
-        setAdBody(d.body);
-        setAdCode(d.suggestedCode);
-        setAdImageUrl(d.imageUrl);
-        if (combinedImages.length <= 1) {
-          setAdImageUrls(d.galleryImageUrls && d.galleryImageUrls.length > 0 ? d.galleryImageUrls : [d.imageUrl]);
-        }
-        if (d.matchedGenres && d.matchedGenres.length > 0) setAdMatchedGenres(d.matchedGenres);
-        if (d.musicCorrelationNote) setAdMusicCorrelationNote(d.musicCorrelationNote);
-        if (d.voiceoverScript) setAdVoiceoverScript(d.voiceoverScript);
-        if (d.imageFitSummary) setAdImageFitSummary(d.imageFitSummary);
-        setAdSources(d.sourceUrls || []);
-        setAdDraftPrompt(d.imagePrompt || '');
-      }
-      if (!adCampId && overview.campaigns.length) {
-        const active = overview.campaigns.find((c) => c.status === 'active');
-        if (active) setAdCampId(String(active.id));
-      }
-
-      if (out.created) {
-        await onReloadOverview();
-        onRefreshGlobal();
-        clearStagedAdvertDraftStorage();
-        setAdTopic('');
-        setAdBrand('');
-        setAdTitle('');
-        setAdBody('');
-        setAdImageUrl('');
-        setAdImageUrls([]);
-        setAdManualUrlInput('');
-        setAdMatchedGenres([]);
-        setAdMusicCorrelationNote('');
-        setAdVoiceoverScript('');
-        setAdImageFitSummary('');
-        setAdCode('');
-        setAdSources([]);
-        setAdDraftPrompt('');
-        const createdCount = Number(out.createdCount || draftsList.length || 1);
-        const totalSources = Array.from(
-          new Set(draftsList.flatMap((item) => (item.sourceUrls || []).map((s) => s.uri)))
-        ).length;
-        const createdText = `Created & posted ${createdCount} live advert post${createdCount === 1 ? '' : 's'} with unique captions from all ${Math.max(1, combinedImages.length)} image(s) and ${totalSources} online source(s)!`;
-        setAdStudioFeedback({ type: 'ok', text: createdText });
-        onReportMessage(createdText);
-      } else {
-        const draftText = `Generated ${draftsList.length} distinct advert caption(s) from your ${Math.max(1, combinedImages.length)} image(s) + online research. Review below and click Post All Live.`;
-        setAdStudioFeedback({ type: 'ok', text: draftText });
-        onReportMessage(draftText);
-      }
-    } catch (e) {
-      const errText = e instanceof Error ? e.message : 'AI advert generation error';
-      setAdStudioFeedback({ type: 'err', text: errText });
-      onReportError(errText);
-    } finally {
-      setAdDrafting(false);
-    }
-  };
-
-  const handlePublishBatchDrafts = async () => {
-    if (adDraftBatch.length === 0) return;
-    const payload = adDraftBatch.map((item) => ({
-      campaignId: adCampId ? Number(adCampId) : null,
-      brandName: item.brandName,
-      title: item.title,
-      body: item.body,
-      imageUrl: item.imageUrl,
-      galleryImageUrls: item.galleryImageUrls || [item.imageUrl],
-      matchedGenres: item.matchedGenres && item.matchedGenres.length > 0 ? item.matchedGenres : adMatchedGenres,
-      musicCorrelationNote: item.musicCorrelationNote || adMusicCorrelationNote.trim() || undefined,
-      voiceoverScript: item.voiceoverScript,
-      synthesizeAudio: adSynthesizeAudio,
-      claimCode: item.suggestedCode || undefined,
-      juzzupReward: Number(adReward || 1),
-      sourceUrls: item.sourceUrls || [],
-      aiPrompt: item.imagePrompt,
-    }));
-    const out = await callAdmin(
-      '/api/admin/adverts/batch',
-      'POST',
-      { adverts: payload },
-      `Posted all ${payload.length} brand adverts live & correlated with matching Zoin Radio music.`
-    );
-    if (out) {
-      clearStagedAdvertDraftStorage();
-      setAdBatchPublished(true);
-      setAdTopic('');
-      setAdBrand('');
-      setAdTitle('');
-      setAdBody('');
-      setAdImageUrl('');
-      setAdImageUrls([]);
-      setAdManualUrlInput('');
-      setAdMatchedGenres([]);
-      setAdMusicCorrelationNote('');
-      setAdVoiceoverScript('');
-      setAdImageFitSummary('');
-      setAdCode('');
-      setAdSources([]);
-      setAdDraftPrompt('');
-      setAdStudioFeedback({
-        type: 'ok',
-        text: `Published all ${payload.length} adverts live from your uploaded images!`,
-      });
-    }
-  };
-
-  const handlePublishAdvert = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (adDraftBatch.length > 1 && !adBatchPublished) {
-      await handlePublishBatchDrafts();
-      return;
-    }
-    const gallery = Array.from(
-      new Set([...(adImageUrl.trim() ? [adImageUrl.trim()] : []), ...adImageUrls])
-    ).slice(0, 8);
-    const out = await callAdmin(
-      '/api/admin/adverts',
-      'POST',
-      {
-        campaignId: adCampId ? Number(adCampId) : null,
-        brandName: adBrand,
-        title: adTitle,
-        body: adBody,
-        imageUrl: gallery[0] || adImageUrl,
-        galleryImageUrls: gallery,
-        matchedGenres: adMatchedGenres,
-        musicCorrelationNote: adMusicCorrelationNote.trim() || undefined,
-        voiceoverScript: adVoiceoverScript.trim() || undefined,
-        synthesizeAudio: adSynthesizeAudio,
-        claimCode: adCode || undefined,
-        juzzupReward: Number(adReward || 1),
-        sourceUrls: adSources,
-        aiPrompt: adDraftPrompt,
-      },
-      'Brand advert posted live and correlated with matching Zoin Radio music.'
-    );
-    if (out) {
-      clearStagedAdvertDraftStorage();
-      setAdTopic('');
-      setAdBrand('');
-      setAdTitle('');
-      setAdBody('');
-      setAdImageUrl('');
-      setAdImageUrls([]);
-      setAdManualUrlInput('');
-      setAdMatchedGenres([]);
-      setAdMusicCorrelationNote('');
-      setAdVoiceoverScript('');
-      setAdImageFitSummary('');
-      setAdSynthesizeAudio(false);
-      setAdCode('');
-      setAdSources([]);
-      setAdDraftPrompt('');
-      setAdDraftBatch([]);
-      setAdBatchPublished(false);
-    }
-  };
 
   const handleDeleteAdvert = async (advertId: number, title: string) => {
     const out = await callAdmin(`/api/admin/adverts/${advertId}`, 'DELETE', undefined, `Removed advert "${title}".`);
@@ -2967,6 +2543,7 @@ export const RadioAdminWorkspace: React.FC<RadioAdminWorkspaceProps> = ({
           token={token}
           schedule={overview.musicSchedule}
           tracks={tracks}
+          presenters={overview.radioPresenters || []}
           onReloadOverview={onReloadOverview}
           onRefreshGlobal={onRefreshGlobal}
         />
@@ -2991,6 +2568,31 @@ export const RadioAdminWorkspace: React.FC<RadioAdminWorkspaceProps> = ({
               </button>
             </div>
           )}
+
+          {/* Rebuilt Single Master Upload Studio */}
+          <MusicUploader
+            token={token}
+            user={user || {
+              id: 0,
+              display_name: 'Zoin Admin',
+              email: null,
+              phone: null,
+              phone_verified: 1,
+              role: 'admin',
+              language: 'en',
+              low_data_mode: 0,
+              main_gbuzz_balance: 0,
+              company_name: null,
+              company_sector: null,
+              is_flagged: 0,
+              qr_token: '',
+            }}
+            onRefresh={() => {
+              void refreshAllMusicViews();
+            }}
+            onOpenAuth={() => onOpenAuth?.('admin')}
+          />
+
           {/* Music Library Studio Toolbar */}
           <div className="rounded-3xl bg-[#12121A] border border-white/10 p-6 space-y-5">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b border-white/10">
@@ -4321,495 +3923,17 @@ export const RadioAdminWorkspace: React.FC<RadioAdminWorkspaceProps> = ({
       {section === 'adverts' && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-            {/* AI Multi-Image Brand & Web-Grounded Advert Studio */}
-            <form onSubmit={handlePublishAdvert} className="xl:col-span-7 rounded-3xl bg-[#12121A] border border-white/10 p-6 space-y-4">
-              <div className="flex items-start gap-3 pb-4 border-b border-white/10">
-                <div className="h-10 w-10 rounded-xl bg-orange-500/15 border border-orange-400/25 flex items-center justify-center shrink-0">
-                  <Megaphone className="h-5 w-5 text-orange-400" />
-                </div>
-                <div>
-                  <h2 className="font-display text-base font-bold text-white">AI Brand Image & Web-Grounded Advert Studio</h2>
-                  <p className="text-xs text-[#9E97B0] mt-0.5">
-                    Upload one or multiple brand photos, let AI analyze them &amp; search online for matching content, and correlate the advert with playing music.
-                  </p>
-                </div>
-              </div>
-
-              {/* Step 1: Multi-Image Brand Upload Zone */}
-              <div className="rounded-2xl bg-[#171722] border border-white/10 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                      <ImagePlus className="h-3.5 w-3.5 text-amber-300" />
-                      <span>1. Upload Brand Images ({adImageUrls.length}/8)</span>
-                    </div>
-                    <p className="text-[11px] text-[#9E97B0] mt-0.5">
-                      Upload multiple product shots, flyers, or lifestyle photos for the brand. AI inspects every photo to craft matching ad copy.
-                    </p>
-                  </div>
-                  <label className="min-h-[38px] px-3.5 py-2 rounded-xl bg-orange-500/20 border border-orange-400/40 text-xs font-bold text-orange-200 flex items-center gap-1.5 cursor-pointer hover:bg-orange-500/30 whitespace-nowrap">
-                    <Upload className="h-3.5 w-3.5" />
-                    <span>{adUploadingImages ? 'Uploading...' : 'Upload Brand Images'}</span>
-                    <input
-                      type="file"
-                      multiple
-                      disabled={adUploadingImages || adImageUrls.length >= 8}
-                      accept="image/png,image/jpeg,image/webp"
-                      className="hidden"
-                      onChange={(e) => {
-                        void handleUploadBrandImages(e.target.files);
-                        e.currentTarget.value = '';
-                      }}
-                    />
-                  </label>
-                </div>
-
-                {adImageUrls.length > 0 && (
-                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
-                    {adImageUrls.map((imgUrl, idx) => {
-                      const isPrimary = (adImageUrl || adImageUrls[0]) === imgUrl;
-                      return (
-                        <div
-                          key={`${imgUrl}-${idx}`}
-                          className={`relative group rounded-xl overflow-hidden border aspect-[3/4] bg-black/40 ${
-                            isPrimary ? 'border-amber-400 ring-1 ring-amber-400/50' : 'border-white/15'
-                          }`}
-                        >
-                          <img src={imgUrl} alt={`Brand asset ${idx + 1}`} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent to-black/40" />
-                          <button
-                            type="button"
-                            onClick={() => handleSetPrimaryBrandImage(imgUrl)}
-                            className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
-                              isPrimary ? 'bg-amber-400 text-slate-950' : 'bg-black/65 text-white/85 hover:bg-black/85'
-                            }`}
-                          >
-                            {isPrimary ? 'Primary' : 'Set Main'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveBrandImage(imgUrl)}
-                            aria-label="Remove brand image"
-                            className="absolute top-1.5 right-1.5 h-5 w-5 rounded-md bg-rose-500/85 text-white flex items-center justify-center hover:bg-rose-500"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={adManualUrlInput}
-                    onChange={(e) => setAdManualUrlInput(e.target.value)}
-                    placeholder="Or paste an https:// brand image URL..."
-                    className="flex-1 min-h-[36px] rounded-xl bg-[#12121A] border border-white/15 px-3 text-[11px] text-white"
-                  />
-                  <button
-                    type="button"
-                    disabled={!adManualUrlInput.trim() || adImageUrls.length >= 8}
-                    onClick={handleAddManualBrandImageUrl}
-                    className="min-h-[36px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white disabled:opacity-40 flex items-center gap-1"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>Add</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Inline Adverts Studio Feedback Banner */}
-              {adStudioFeedback && (
-                <div
-                  className={`rounded-2xl px-3.5 py-2.5 text-xs font-medium border flex items-start justify-between gap-2 ${
-                    adStudioFeedback.type === 'err'
-                      ? 'bg-rose-500/15 border-rose-400/40 text-rose-200'
-                      : 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
-                  }`}
-                >
-                  <span>{adStudioFeedback.text}</span>
-                  <button
-                    type="button"
-                    onClick={() => setAdStudioFeedback(null)}
-                    className="text-white/60 hover:text-white shrink-0"
-                    aria-label="Dismiss advert status"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
-
-              {/* Step 2: Optional Brand/Topic Prompt + AI Vision & Web Search Trigger */}
-              <div className="space-y-2">
-                <div className="flex flex-col sm:flex-row gap-2.5">
-                  <div className="relative flex-1">
-                    <Globe2 className="h-4 w-4 text-white/45 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      value={adTopic}
-                      onChange={(e) => setAdTopic(e.target.value)}
-                      placeholder={
-                        adImageUrls.length > 0
-                          ? 'Optional campaign focus or product notes (AI reads your uploaded images + searches online)...'
-                          : 'Topic or brand to search online (e.g. Trade Kings Boom Detergent Zambia)'
-                      }
-                      className="w-full min-h-[44px] rounded-xl bg-[#181824] border border-white/15 pl-10 pr-3 text-xs text-white"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    disabled={adDrafting || (!adTopic.trim() && adImageUrls.length === 0 && !adImageUrl.trim())}
-                    onClick={() => void handleDraftAdvertWithAI()}
-                    className="min-h-[44px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
-                  >
-                    <Sparkles className="h-4 w-4" />
-                    <span>
-                      {adDrafting
-                        ? 'Analyzing & Searching Online...'
-                        : adAutoCreate
-                        ? 'Analyze, Search Online & Create Advert'
-                        : 'Analyze & Draft Only'}
-                    </span>
-                  </button>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#9E97B0]">
-                  <label className="flex items-center gap-2 cursor-pointer select-none text-white/80">
-                    <input
-                      type="checkbox"
-                      checked={adAutoCreate}
-                      onChange={(e) => setAdAutoCreate(e.target.checked)}
-                    />
-                    <span>Automatically create &amp; post advert live when clicking Analyze</span>
-                  </label>
-                  {(adBrand || adTitle || adSources.length > 0 || adImageUrls.length > 0 || adDraftBatch.length > 0) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        clearStagedAdvertDraftStorage();
-                        setAdTopic('');
-                        setAdBrand('');
-                        setAdTitle('');
-                        setAdBody('');
-                        setAdImageUrl('');
-                        setAdImageUrls([]);
-                        setAdManualUrlInput('');
-                        setAdMatchedGenres([]);
-                        setAdMusicCorrelationNote('');
-                        setAdVoiceoverScript('');
-                        setAdImageFitSummary('');
-                        setAdCode('');
-                        setAdSources([]);
-                        setAdDraftPrompt('');
-                        setAdDraftBatch([]);
-                        setAdBatchPublished(false);
-                        setAdStudioFeedback(null);
-                      }}
-                      className="text-[11px] text-white/60 hover:text-white underline"
-                    >
-                      Clear studio for new advert
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {adDraftBatch.length > 0 && (
-                <div className="rounded-2xl bg-[#171722] border border-emerald-400/25 p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                      <Sparkles className="h-3.5 w-3.5 text-amber-300" />
-                      <span>
-                        AI Generated Posts &amp; Captions ({adDraftBatch.length}/{Math.max(1, adDraftBatch.length)} images)
-                      </span>
-                    </div>
-                    <span
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                        adBatchPublished
-                          ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35'
-                          : 'bg-amber-400/20 text-amber-200 border border-amber-400/35'
-                      }`}
-                    >
-                      {adBatchPublished ? 'All Posted Live' : 'Ready to Post'}
-                    </span>
-                  </div>
-                  <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
-                    {adDraftBatch.map((item, idx) => (
-                      <div
-                        key={`${item.imageUrl}-${idx}`}
-                        className="rounded-xl bg-[#12121A] border border-white/10 p-3 flex gap-3 items-start"
-                      >
-                        <img
-                          src={item.imageUrl}
-                          alt={item.title || `Post ${idx + 1}`}
-                          referrerPolicy="no-referrer"
-                          className="h-20 w-16 object-cover rounded-lg border border-white/15 shrink-0"
-                        />
-                        <div className="min-w-0 flex-1 space-y-1.5 text-xs">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-bold text-orange-300 truncate">
-                              #{idx + 1} · {item.brandName}
-                            </span>
-                            <span className="font-mono tabular-nums text-[10px] text-emerald-300">
-                              {item.suggestedCode}
-                            </span>
-                          </div>
-                          {!adBatchPublished ? (
-                            <>
-                              <input
-                                type="text"
-                                value={item.title}
-                                onChange={(e) =>
-                                  setAdDraftBatch((prev) =>
-                                    prev.map((row, rIdx) => (rIdx === idx ? { ...row, title: e.target.value } : row))
-                                  )
-                                }
-                                className="w-full min-h-[32px] rounded-lg bg-[#181824] border border-white/15 px-2.5 text-xs font-bold text-white"
-                              />
-                              <textarea
-                                rows={2}
-                                value={item.body}
-                                onChange={(e) =>
-                                  setAdDraftBatch((prev) =>
-                                    prev.map((row, rIdx) => (rIdx === idx ? { ...row, body: e.target.value } : row))
-                                  )
-                                }
-                                className="w-full rounded-lg bg-[#181824] border border-white/15 p-2 text-[11px] text-white/90"
-                              />
-                            </>
-                          ) : (
-                            <>
-                              <div className="font-display font-bold text-white">{item.title}</div>
-                              <p className="text-[11px] text-[#B9AECB]">{item.body}</p>
-                            </>
-                          )}
-                          {item.matchedGenres && item.matchedGenres.length > 0 && (
-                            <div className="flex flex-wrap gap-1">
-                              {item.matchedGenres.map((g) => (
-                                <span key={g} className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-200 text-[10px]">
-                                  {g}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                          {item.sourceUrls && item.sourceUrls.length > 0 && (
-                            <div className="text-[10px] text-white/55 truncate">
-                              Online source: {item.sourceUrls[0].title}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                  {!adBatchPublished && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handlePublishBatchDrafts()}
-                      className="w-full min-h-[40px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
-                    >
-                      <CheckCircle2 className="h-4 w-4" />
-                      <span>Post All {adDraftBatch.length} Adverts Live &amp; Correlate With Music</span>
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {adImageFitSummary && (
-                <div className="rounded-xl bg-amber-500/10 border border-amber-400/25 px-3 py-2 text-[11px] text-amber-100">
-                  <strong className="text-amber-300">Visual &amp; Web Match:</strong> {adImageFitSummary}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-white/80 flex items-center gap-1.5">
-                    <Building2 className="h-3.5 w-3.5 text-orange-300" />
-                    <span>Brand Name</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={adBrand}
-                    onChange={(e) => setAdBrand(e.target.value)}
-                    placeholder="Brand name"
-                    className="w-full min-h-[40px] rounded-xl bg-[#181824] border border-white/15 px-3 text-xs text-white"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-white/80 flex items-center gap-1.5">
-                    <Megaphone className="h-3.5 w-3.5 text-amber-300" />
-                    <span>Advert Headline</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={adTitle}
-                    onChange={(e) => setAdTitle(e.target.value)}
-                    placeholder="Advert headline"
-                    className="w-full min-h-[40px] rounded-xl bg-[#181824] border border-white/15 px-3 text-xs text-white"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-white/80 flex items-center gap-1.5">
-                  <MessageSquare className="h-3.5 w-3.5 text-white/65" />
-                  <span>Advert Copy</span>
-                </label>
-                <textarea
-                  required
-                  rows={2}
-                  value={adBody}
-                  onChange={(e) => setAdBody(e.target.value)}
-                  placeholder="Advert copy shown on radio player slide"
-                  className="w-full rounded-xl bg-[#181824] border border-white/15 p-3 text-xs text-white"
-                />
-              </div>
-
-              {/* Music Correlation Controls */}
-              <div className="rounded-2xl bg-[#171722] border border-white/10 p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-semibold text-white flex items-center gap-1.5">
-                    <Music className="h-3.5 w-3.5 text-emerald-400" />
-                    <span>Correlate When These Music Genres Play</span>
-                  </label>
-                  {adMatchedGenres.length > 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => setAdMatchedGenres([])}
-                      className="text-[11px] text-white/60 hover:text-white"
-                    >
-                      Reset to All Genres
-                    </button>
-                  ) : (
-                    <span className="text-[11px] text-emerald-300 font-medium">All Playing Music</span>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {CANONICAL_MUSIC_GENRES.map((g) => {
-                    const active = adMatchedGenres.includes(g);
-                    return (
-                      <button
-                        key={g}
-                        type="button"
-                        onClick={() => toggleAdvertMatchedGenre(g)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
-                          active
-                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                            : 'bg-white/5 border-white/10 text-white/65 hover:text-white'
-                        }`}
-                      >
-                        {g}
-                      </button>
-                    );
-                  })}
-                </div>
-                <input
-                  type="text"
-                  value={adMusicCorrelationNote}
-                  onChange={(e) => setAdMusicCorrelationNote(e.target.value)}
-                  placeholder="On-air music tie-in cue (e.g. Pairs with upbeat Zed Afro-Pop & Drive Mixes)"
-                  className="w-full min-h-[36px] rounded-xl bg-[#12121A] border border-white/15 px-3 text-[11px] text-white"
-                />
-                <label className="flex items-center gap-2 text-xs text-white/85 cursor-pointer pt-0.5">
-                  <input
-                    type="checkbox"
-                    checked={adSynthesizeAudio}
-                    onChange={(e) => setAdSynthesizeAudio(e.target.checked)}
-                  />
-                  <span>Also synthesize 30s AI radio commercial audio spot synced with music bed</span>
-                </label>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-white/80 flex items-center gap-1.5">
-                    <Tag className="h-3.5 w-3.5 text-orange-300" />
-                    <span>Claim Code</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={adCode}
-                    onChange={(e) => setAdCode(e.target.value.toUpperCase())}
-                    placeholder="e.g. BOOM26"
-                    className="w-full min-h-[40px] rounded-xl bg-[#181824] border border-white/15 px-3 text-xs font-mono tabular-nums text-orange-300"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-white/80 flex items-center gap-1.5">
-                    <Zap className="h-3.5 w-3.5 text-emerald-300" />
-                    <span>Juzzup Reward</span>
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={10}
-                    value={adReward}
-                    onChange={(e) => setAdReward(e.target.value)}
-                    className="w-full min-h-[40px] rounded-xl bg-[#181824] border border-white/15 px-3 text-xs font-mono tabular-nums text-emerald-300"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-white/80 flex items-center gap-1.5">
-                    <Link2 className="h-3.5 w-3.5 text-sky-300" />
-                    <span>Sponsor Campaign</span>
-                  </label>
-                  <select
-                    value={adCampId}
-                    onChange={(e) => setAdCampId(e.target.value)}
-                    className="w-full min-h-[40px] rounded-xl bg-[#0F0F16] border border-white/15 px-2.5 text-xs text-white"
-                  >
-                    <option value="">Auto active campaign</option>
-                    {overview.campaigns
-                      .filter((c) => c.status === 'active')
-                      .map((c) => (
-                        <option key={String(c.id)} value={String(c.id)}>
-                          #{String(c.id)} {String(c.title)}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-              </div>
-
-              {(adImageUrl || adImageUrls.length > 0) && (
-                <div className="flex flex-col sm:flex-row gap-3.5 items-start rounded-2xl bg-[#171722] border border-white/10 p-3.5">
-                  <img
-                    src={adImageUrl || adImageUrls[0]}
-                    alt={adTitle || 'Advert preview'}
-                    referrerPolicy="no-referrer"
-                    className="h-28 w-22 object-cover rounded-xl border border-white/15 shrink-0"
-                  />
-                  <div className="space-y-1.5 text-xs min-w-0">
-                    <div className="font-semibold text-white">
-                      Advert Preview · {Math.max(1, adImageUrls.length)} Brand Image(s)
-                    </div>
-                    {adMusicCorrelationNote && (
-                      <div className="text-[11px] text-amber-200">{adMusicCorrelationNote}</div>
-                    )}
-                    {adSources.length > 0 && (
-                      <div className="space-y-1">
-                        <div className="text-[11px] text-emerald-300 font-medium">Online sources used:</div>
-                        {adSources.map((s, idx) => (
-                          <div key={idx} className="text-[11px] text-white/65 truncate">
-                            {s.title} — {s.uri}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={busy || !adBrand || !adTitle || (!adImageUrl && adImageUrls.length === 0)}
-                className="w-full min-h-[44px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 disabled:opacity-50"
-              >
-                <CheckCircle2 className="h-4 w-4" />
-                <span>Post Brand Advert Live &amp; Correlate With Music</span>
-              </button>
-            </form>
+            <div className="xl:col-span-7">
+              <AiAdvertStudio
+                token={token}
+                campaigns={overview.campaigns}
+                onRefresh={() => {
+                  void onReloadOverview();
+                  onRefreshGlobal();
+                }}
+                onOpenAuth={() => onOpenAuth?.('admin')}
+              />
+            </div>
 
             {/* Right: On-Demand Show Generator + Moderation Queue */}
             <div className="xl:col-span-5 space-y-5">

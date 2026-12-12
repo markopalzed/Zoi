@@ -12,7 +12,6 @@ import {
   Wifi,
   Globe,
   PhoneCall,
-  Upload,
   ImagePlus,
   Sparkles,
   Share2,
@@ -27,6 +26,7 @@ import { formatKwacha } from '../i18n';
 import { TrackCoverArt } from './ArtworkMotifs';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { CANONICAL_MUSIC_GENRES } from '../../shared/musicGenres';
+import { MusicUploader } from './MusicUploader';
 
 function readFileDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -72,21 +72,6 @@ export const MoreTab: React.FC<MoreTabProps> = ({
   const [section, setSection] = useState<'music' | 'playlists' | 'profile' | 'help'>('music');
   const [playingTrackId, setPlayingTrackId] = useState<number | null>(null);
   const [tipFeedback, setTipFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-
-  // Local Artist Music Upload state
-  const [uploadTitle, setUploadTitle] = useState('');
-  const [uploadArtist, setUploadArtist] = useState('');
-  const [uploadCity, setUploadCity] = useState('Lusaka');
-  const [uploadGenre, setUploadGenre] = useState<string>(CANONICAL_MUSIC_GENRES[0]);
-  const [uploadReleaseYear, setUploadReleaseYear] = useState('');
-  const [uploadRightsOwner, setUploadRightsOwner] = useState('');
-  const [uploadIsExplicit, setUploadIsExplicit] = useState(false);
-  const [uploadAudioFile, setUploadAudioFile] = useState<File | null>(null);
-  const [uploadAudioName, setUploadAudioName] = useState<string>('');
-  const [uploadCoverDataUrl, setUploadCoverDataUrl] = useState<string>('');
-  const [generateAiCover, setGenerateAiCover] = useState(true);
-  const [createPromoPlaylistTitle, setCreatePromoPlaylistTitle] = useState('');
-  const [uploadingMusic, setUploadingMusic] = useState(false);
 
   // My Uploaded Tracks self-management state
   const [editingTrackId, setEditingTrackId] = useState<number | null>(null);
@@ -184,112 +169,6 @@ export const MoreTab: React.FC<MoreTabProps> = ({
     } else {
       setTipFeedback({ type: 'ok', text: `Tipped ${minTip} GBuzz (${formatKwacha(minTip, gbuzzPerKwacha)}) to ${artistName}!` });
       onRefresh();
-    }
-  };
-
-  const handleUploadLocalMusic = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!token || !user) { onOpenAuth('login'); return; }
-    if (!uploadAudioFile) {
-      setTipFeedback({ type: 'err', text: 'Please select an audio file (MP3, WAV, M4A, or OGG) to upload.' });
-      return;
-    }
-    setTipFeedback(null);
-    setUploadingMusic(true);
-    try {
-      const effectiveArtist = (uploadArtist || user.display_name || '').trim();
-      const uploadMetaHeaders: Record<string, string> = {};
-      if (uploadTitle.trim()) uploadMetaHeaders['x-track-title'] = encodeURIComponent(uploadTitle.trim());
-      if (effectiveArtist) uploadMetaHeaders['x-artist-name'] = encodeURIComponent(effectiveArtist);
-      if (uploadCity.trim()) uploadMetaHeaders['x-artist-city'] = encodeURIComponent(uploadCity.trim());
-      if (uploadGenre.trim()) uploadMetaHeaders['x-genre'] = encodeURIComponent(uploadGenre.trim());
-      if (uploadReleaseYear.trim()) uploadMetaHeaders['x-release-year'] = encodeURIComponent(uploadReleaseYear.trim());
-
-      const upRes = await fetch('/api/media/upload', {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/octet-stream',
-          'x-upload-folder': 'music',
-          'x-file-name': encodeURIComponent(uploadAudioFile.name),
-          'x-mime-type': uploadAudioFile.type || 'application/octet-stream',
-          ...uploadMetaHeaders,
-        },
-        body: uploadAudioFile,
-      });
-      const upOut = await upRes.json();
-      if (!upRes.ok || !upOut.url) {
-        throw new Error(upOut.error || 'Failed to upload & optimize audio');
-      }
-
-      const audioUrl = upOut.url as string;
-      const lowDataAudioUrl = (upOut.lowDataUrl as string | undefined) || undefined;
-      const durationSec = (upOut.durationSec as number | undefined) || undefined;
-      const audioSizeBytes = (upOut.optimizedBytes as number | undefined) || undefined;
-      const lowDataSizeBytes = (upOut.lowDataBytes as number | undefined) || undefined;
-      const audioSha256 = (upOut.audioSha256 as string | undefined) || undefined;
-      const embeddedMeta = (upOut.embeddedMeta as {
-        coverImageUrl?: string;
-        releaseYear?: number;
-        bpm?: number;
-        albumName?: string;
-      } | null) || null;
-
-      const parsedYear = uploadReleaseYear.trim()
-        ? Number(uploadReleaseYear.trim())
-        : embeddedMeta?.releaseYear;
-
-      const res = await fetch('/api/music/tracks', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          title: uploadTitle,
-          artistName: effectiveArtist,
-          artistCity: uploadCity,
-          genre: uploadGenre,
-          albumName: embeddedMeta?.albumName || undefined,
-          releaseYear: parsedYear && Number.isFinite(parsedYear) ? parsedYear : undefined,
-          isExplicit: uploadIsExplicit,
-          rightsOwner: uploadRightsOwner.trim() || undefined,
-          bpm: embeddedMeta?.bpm || undefined,
-          audioSha256,
-          audioUrl,
-          lowDataAudioUrl,
-          durationSec,
-          audioSizeBytes,
-          lowDataSizeBytes,
-          coverDataUrl: uploadCoverDataUrl || undefined,
-          coverImageUrl: !uploadCoverDataUrl ? embeddedMeta?.coverImageUrl || undefined : undefined,
-          generateAiCover: !uploadCoverDataUrl && !embeddedMeta?.coverImageUrl && generateAiCover,
-          createPlaylistTitle: createPromoPlaylistTitle.trim() || undefined,
-        }),
-      });
-      const out = await res.json();
-      if (!res.ok) {
-        setTipFeedback({ type: 'err', text: out.error || 'Music upload failed' });
-      } else {
-        const kbLow = lowDataSizeBytes ? ` (Low-data stream: ${Math.round(lowDataSizeBytes / 1024)} KB)` : '';
-        const msg =
-          out.status === 'pending_review'
-            ? `Submitted "${uploadTitle}" for moderator review${kbLow}. Once approved, it enters Zoin Radio rotation!`
-            : `Published "${uploadTitle}" permanently to Zoin Radio${kbLow}!`;
-        setTipFeedback({ type: 'ok', text: msg });
-        setUploadTitle('');
-        setUploadReleaseYear('');
-        setUploadRightsOwner('');
-        setUploadIsExplicit(false);
-        setUploadAudioFile(null);
-        setUploadAudioName('');
-        setUploadCoverDataUrl('');
-        setCreatePromoPlaylistTitle('');
-        onRefresh();
-      }
-    } catch (err) {
-      setTipFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Network error uploading music' });
-    } finally {
-      setUploadingMusic(false);
     }
   };
 
@@ -491,163 +370,12 @@ export const MoreTab: React.FC<MoreTabProps> = ({
             </div>
           )}
 
-          {/* Local Artist Music & Cover Upload Card */}
-          <form onSubmit={handleUploadLocalMusic} className={`${cardSurface} rounded-3xl p-5 space-y-3`}>
-            {(!user || !token) && (
-              <div className="rounded-2xl border border-amber-400/35 bg-amber-500/10 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100">
-                <span>Sign in first so your uploaded music stays linked to your artist profile.</span>
-                <button
-                  type="button"
-                  onClick={() => onOpenAuth('login')}
-                  className="min-h-[36px] px-3.5 rounded-xl bg-amber-400 text-slate-950 font-bold text-xs"
-                >
-                  Sign in to upload
-                </button>
-              </div>
-            )}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
-                  <Upload className="h-4 w-4 text-orange-400" />
-                  <span>Promote Your Music on Zoin Radio (Local Artists)</span>
-                </h2>
-                <p className="text-xs text-[#B9AECB]">
-                  Upload your audio file and cover artwork. Submissions enter quick moderator review before airing live across Zoin Radio.
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-              <input
-                type="text"
-                required
-                value={uploadTitle}
-                onChange={(e) => setUploadTitle(e.target.value)}
-                placeholder="Song title"
-                className="min-h-[42px] rounded-xl bg-white/5 border border-white/15 px-3 text-xs text-white"
-              />
-              <input
-                type="text"
-                required
-                value={uploadArtist}
-                onChange={(e) => setUploadArtist(e.target.value)}
-                placeholder="Artist / stage name"
-                className="min-h-[42px] rounded-xl bg-white/5 border border-white/15 px-3 text-xs text-white"
-              />
-              <input
-                type="text"
-                value={uploadCity}
-                onChange={(e) => setUploadCity(e.target.value)}
-                placeholder="City (e.g. Lusaka, Kitwe)"
-                className="min-h-[42px] rounded-xl bg-white/5 border border-white/15 px-3 text-xs text-white"
-              />
-              <select
-                value={uploadGenre}
-                onChange={(e) => setUploadGenre(e.target.value)}
-                aria-label="Music genre"
-                className="min-h-[42px] rounded-xl bg-[#161224] border border-white/15 px-3 text-xs text-white"
-              >
-                {CANONICAL_MUSIC_GENRES.map((g) => (
-                  <option key={g} value={g} className="bg-[#161224] text-white">
-                    {g}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <label
-                className={`min-h-[44px] px-3 rounded-xl border flex items-center justify-center gap-2 text-xs cursor-pointer truncate ${
-                  uploadAudioFile
-                    ? 'bg-emerald-500/10 border-emerald-400/40 text-emerald-100'
-                    : 'bg-white/5 border-white/15 text-white/85 hover:bg-white/10'
-                }`}
-              >
-                <Music className="h-4 w-4 text-orange-400 shrink-0" />
-                <span className="truncate">{uploadAudioName || 'Select Audio File * (MP3/WAV/M4A)'}</span>
-                <input
-                  type="file"
-                  accept="audio/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (!f) return;
-                    setUploadAudioName(f.name);
-                    setUploadAudioFile(f);
-                  }}
-                />
-              </label>
-
-              <label className="min-h-[44px] px-3 rounded-xl bg-white/5 border border-white/15 flex items-center justify-center gap-2 text-xs text-white/85 cursor-pointer hover:bg-white/10 truncate">
-                <ImagePlus className="h-4 w-4 text-emerald-400 shrink-0" />
-                <span className="truncate">{uploadCoverDataUrl ? 'Album Cover Attached' : 'Upload Album Cover (Optional)'}</span>
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const f = e.target.files?.[0];
-                    if (!f) return;
-                    setUploadCoverDataUrl(await readFileDataUrl(f));
-                  }}
-                />
-              </label>
-
-              <input
-                type="text"
-                value={createPromoPlaylistTitle}
-                onChange={(e) => setCreatePromoPlaylistTitle(e.target.value)}
-                placeholder="Optional: create playlist (e.g. Kitwe Mix)"
-                className="min-h-[44px] rounded-xl bg-white/5 border border-white/15 px-3 text-xs text-white"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-center">
-              <input
-                type="number"
-                min={1950}
-                max={2100}
-                value={uploadReleaseYear}
-                onChange={(e) => setUploadReleaseYear(e.target.value)}
-                placeholder="Release year (optional, e.g. 2025)"
-                className="min-h-[40px] rounded-xl bg-white/5 border border-white/15 px-3 text-xs text-white"
-              />
-              <input
-                type="text"
-                value={uploadRightsOwner}
-                onChange={(e) => setUploadRightsOwner(e.target.value)}
-                placeholder="Rights owner / label (defaults to artist)"
-                className="min-h-[40px] rounded-xl bg-white/5 border border-white/15 px-3 text-xs text-white"
-              />
-              <label className="min-h-[40px] px-3 rounded-xl bg-white/5 border border-white/15 flex items-center gap-2 text-xs text-white/80 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={uploadIsExplicit}
-                  onChange={(e) => setUploadIsExplicit(e.target.checked)}
-                />
-                <span>Contains explicit lyrics (E)</span>
-              </label>
-            </div>
-
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-              <label className="flex items-center gap-2 text-xs text-white/75 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={generateAiCover}
-                  onChange={(e) => setGenerateAiCover(e.target.checked)}
-                />
-                <Sparkles className="h-3.5 w-3.5 text-amber-300" />
-                <span>If no embedded or uploaded cover, generate artwork automatically</span>
-              </label>
-              <button
-                type="submit"
-                disabled={uploadingMusic || !uploadAudioFile}
-                className="min-h-[44px] px-5 rounded-xl bg-gradient-to-r from-orange-500 to-emerald-500 text-slate-950 font-bold text-xs shrink-0 disabled:opacity-45"
-              >
-                {uploadingMusic ? 'Uploading & Normalizing...' : 'Submit Track to Radio'}
-              </button>
-            </div>
-          </form>
+          <MusicUploader
+            token={token}
+            data={data}
+            onRefresh={onRefresh}
+            onOpenAuth={(m) => onOpenAuth(m === 'admin' ? 'login' : m)}
+          />
 
           {/* My Uploaded Tracks Self-Management */}
           {user && (

@@ -436,16 +436,28 @@ export default function App() {
         </div>
       </header>
 
-      <main className={isFullScreenLanding ? 'flex-1 w-full pb-24 md:pb-12' : 'flex-1 mx-auto w-full max-w-7xl px-3.5 sm:px-6 pt-4 pb-24 md:pb-12 space-y-6'}>
+      <main
+        className={`flex-1 w-full min-h-[calc(100dvh-3.5rem)] overflow-y-auto ${
+          isFullScreenLanding
+            ? 'pb-20 md:pb-0'
+            : 'px-3.5 sm:px-6 lg:px-8 py-5 pb-28 md:pb-14 space-y-6'
+        }`}
+      >
         {loadError && (
-          <div className="rounded-2xl border border-rose-400/30 bg-rose-500/15 p-4 text-sm text-rose-100 flex items-center justify-between gap-3">
-            <span>{loadError}</span>
-            <button type="button" onClick={() => void fetchBootstrap(token)} className="min-h-[44px] px-4 rounded-xl bg-rose-500/30 text-sm font-bold text-white">Retry</button>
+          <div className="max-w-7xl mx-auto px-4 pt-4">
+            <div className="rounded-2xl border border-rose-400/30 bg-rose-500/15 p-4 text-sm text-rose-100 flex items-center justify-between gap-3">
+              <span>{loadError}</span>
+              <button type="button" onClick={() => void fetchBootstrap(token)} className="min-h-[44px] px-4 rounded-xl bg-rose-500/30 text-sm font-bold text-white">Retry</button>
+            </div>
           </div>
         )}
 
-        {!data ? <TabSkeleton /> : (
-          <>
+        {!data ? (
+          <div className="max-w-7xl mx-auto px-4 py-6">
+            <TabSkeleton />
+          </div>
+        ) : (
+          <div className={isFullScreenLanding ? 'w-full' : 'w-full max-w-[1440px] mx-auto space-y-6'}>
             <div className={workspace === 'shopper' && tab === 'discover' ? 'block' : 'hidden'}>
               <DiscoverTab
                 data={data}
@@ -473,7 +485,7 @@ export default function App() {
 
             {visitedViews.brand && <div className={workspace === 'brand' ? 'block' : 'hidden'}><Suspense fallback={<TabSkeleton />}><BrandPortal token={token} user={user} settings={data.settings} onOpenAuth={(m) => openAuth(m)} onRefreshGlobal={() => void fetchBootstrap(token)} /></Suspense></div>}
             {visitedViews.admin && <div className={workspace === 'admin' ? 'block' : 'hidden'}><Suspense fallback={<TabSkeleton />}><AdminPortal token={token} user={user} onOpenAuth={(m) => openAuth(m)} onRefreshGlobal={() => void fetchBootstrap(token)} /></Suspense></div>}
-          </>
+          </div>
         )}
       </main>
 

@@ -384,10 +384,28 @@ export function createDatabase(dbPath?: string): DatabaseSync {
       gallery_images_json TEXT NOT NULL DEFAULT '[]',
       matched_genres_json TEXT NOT NULL DEFAULT '[]',
       music_correlation_note TEXT,
+      target_channel_slugs_json TEXT NOT NULL DEFAULT '[]',
+      placement_rationale TEXT,
       ai_prompt TEXT,
       is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
       created_by INTEGER REFERENCES users(id),
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS advert_image_pool (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      image_url TEXT NOT NULL,
+      label TEXT NOT NULL DEFAULT '',
+      brand_hint TEXT,
+      notes TEXT,
+      status TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('available', 'used', 'archived')),
+      assigned_advert_id INTEGER REFERENCES radio_adverts(id) ON DELETE SET NULL,
+      placement_channel_slugs_json TEXT NOT NULL DEFAULT '[]',
+      placement_rationale TEXT,
+      ai_analysis_json TEXT NOT NULL DEFAULT '{}',
+      created_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      used_at TEXT
     );
 
     CREATE TABLE IF NOT EXISTS radio_advert_claims (
@@ -437,6 +455,10 @@ export function createDatabase(dbPath?: string): DatabaseSync {
       channel_id INTEGER NOT NULL REFERENCES radio_channels(id) ON DELETE CASCADE,
       title TEXT NOT NULL,
       topic_brief TEXT NOT NULL,
+      script_guidance TEXT,
+      duration_minutes INTEGER NOT NULL DEFAULT 30,
+      segments_json TEXT NOT NULL DEFAULT '[]',
+      trend_sources_json TEXT NOT NULL DEFAULT '[]',
       hour_slot TEXT,
       interaction_mode TEXT CHECK (interaction_mode IS NULL OR interaction_mode IN ('ai_dual', 'ai_live_interview')),
       cover_image_url TEXT,
@@ -455,15 +477,20 @@ export function createDatabase(dbPath?: string): DatabaseSync {
       summary TEXT NOT NULL,
       script_text TEXT NOT NULL,
       part2_script_text TEXT,
+      part3_script_text TEXT,
       commercial_script_text TEXT,
+      commercial2_script_text TEXT,
       host_one_name TEXT NOT NULL,
       host_two_name TEXT,
       dual_host INTEGER NOT NULL DEFAULT 1 CHECK (dual_host IN (0, 1)),
       interaction_mode TEXT NOT NULL DEFAULT 'ai_dual',
       audio_base64 TEXT,
       part2_audio_base64 TEXT,
+      part3_audio_base64 TEXT,
       commercial_audio_base64 TEXT,
+      commercial2_audio_base64 TEXT,
       commercial_advert_id INTEGER REFERENCES radio_adverts(id) ON DELETE SET NULL,
+      commercial2_advert_id INTEGER REFERENCES radio_adverts(id) ON DELETE SET NULL,
       sources_json TEXT NOT NULL DEFAULT '[]',
       duration_sec INTEGER NOT NULL DEFAULT 180,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -539,6 +566,35 @@ export function createDatabase(dbPath?: string): DatabaseSync {
       use_verbatim INTEGER NOT NULL DEFAULT 1 CHECK (use_verbatim IN (0, 1)),
       is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS ai_2day_program_schedule (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      day_number INTEGER NOT NULL CHECK (day_number IN (1, 2)),
+      schedule_date TEXT NOT NULL,
+      slot_index INTEGER NOT NULL,
+      time_window TEXT NOT NULL,
+      channel_id INTEGER NOT NULL REFERENCES radio_channels(id) ON DELETE CASCADE,
+      topic_id INTEGER REFERENCES radio_channel_topics(id) ON DELETE SET NULL,
+      show_title TEXT NOT NULL,
+      topic_summary TEXT NOT NULL,
+      duration_minutes INTEGER NOT NULL DEFAULT 30,
+      presenter_name TEXT NOT NULL,
+      presenter_voice TEXT NOT NULL DEFAULT 'Puck',
+      cohost_name TEXT,
+      cohost_voice TEXT,
+      interaction_mode TEXT NOT NULL DEFAULT 'ai_dual',
+      music_track_ids_json TEXT NOT NULL DEFAULT '[]',
+      music_genre_focus TEXT,
+      music_rationale TEXT,
+      advert_ids_json TEXT NOT NULL DEFAULT '[]',
+      trend_source_note TEXT,
+      admin_status TEXT NOT NULL DEFAULT 'pending_review' CHECK (admin_status IN ('pending_review', 'approved', 'needs_edit')),
+      admin_note TEXT,
+      created_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (schedule_date, slot_index, channel_id)
     );
 
     CREATE TABLE IF NOT EXISTS creator_payouts (
@@ -673,6 +729,7 @@ export function createDatabase(dbPath?: string): DatabaseSync {
   if (!chCols.includes('sponsor_name')) db.exec(`ALTER TABLE radio_channels ADD COLUMN sponsor_name TEXT;`);
   if (!chCols.includes('language_focus')) db.exec(`ALTER TABLE radio_channels ADD COLUMN language_focus TEXT NOT NULL DEFAULT 'English';`);
   if (!chCols.includes('active_listeners')) db.exec(`ALTER TABLE radio_channels ADD COLUMN active_listeners INTEGER NOT NULL DEFAULT 18;`);
+  if (!chCols.includes('approval_status')) db.exec(`ALTER TABLE radio_channels ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'approved';`);
 
   const adCols = (db.prepare(`PRAGMA table_info(radio_adverts)`).all() as Array<{ name: string }>).map((c) => c.name);
   if (!adCols.includes('audio_url')) db.exec(`ALTER TABLE radio_adverts ADD COLUMN audio_url TEXT;`);
@@ -686,6 +743,9 @@ export function createDatabase(dbPath?: string): DatabaseSync {
   if (!adCols.includes('gallery_images_json')) db.exec(`ALTER TABLE radio_adverts ADD COLUMN gallery_images_json TEXT NOT NULL DEFAULT '[]';`);
   if (!adCols.includes('matched_genres_json')) db.exec(`ALTER TABLE radio_adverts ADD COLUMN matched_genres_json TEXT NOT NULL DEFAULT '[]';`);
   if (!adCols.includes('music_correlation_note')) db.exec(`ALTER TABLE radio_adverts ADD COLUMN music_correlation_note TEXT;`);
+  if (!adCols.includes('target_channel_slugs_json')) db.exec(`ALTER TABLE radio_adverts ADD COLUMN target_channel_slugs_json TEXT NOT NULL DEFAULT '[]';`);
+  if (!adCols.includes('placement_rationale')) db.exec(`ALTER TABLE radio_adverts ADD COLUMN placement_rationale TEXT;`);
+  if (!adCols.includes('approval_status')) db.exec(`ALTER TABLE radio_adverts ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'approved';`);
 
   const epCols = (db.prepare(`PRAGMA table_info(radio_channel_episodes)`).all() as Array<{ name: string }>).map((c) => c.name);
   if (!epCols.includes('topic_id')) db.exec(`ALTER TABLE radio_channel_episodes ADD COLUMN topic_id INTEGER;`);
@@ -698,6 +758,13 @@ export function createDatabase(dbPath?: string): DatabaseSync {
   if (!epCols.includes('audio_url')) db.exec(`ALTER TABLE radio_channel_episodes ADD COLUMN audio_url TEXT;`);
   if (!epCols.includes('part2_audio_url')) db.exec(`ALTER TABLE radio_channel_episodes ADD COLUMN part2_audio_url TEXT;`);
   if (!epCols.includes('commercial_audio_url')) db.exec(`ALTER TABLE radio_channel_episodes ADD COLUMN commercial_audio_url TEXT;`);
+  if (!epCols.includes('part3_script_text')) db.exec(`ALTER TABLE radio_channel_episodes ADD COLUMN part3_script_text TEXT;`);
+  if (!epCols.includes('part3_audio_base64')) db.exec(`ALTER TABLE radio_channel_episodes ADD COLUMN part3_audio_base64 TEXT;`);
+  if (!epCols.includes('part3_audio_url')) db.exec(`ALTER TABLE radio_channel_episodes ADD COLUMN part3_audio_url TEXT;`);
+  if (!epCols.includes('commercial2_script_text')) db.exec(`ALTER TABLE radio_channel_episodes ADD COLUMN commercial2_script_text TEXT;`);
+  if (!epCols.includes('commercial2_audio_base64')) db.exec(`ALTER TABLE radio_channel_episodes ADD COLUMN commercial2_audio_base64 TEXT;`);
+  if (!epCols.includes('commercial2_audio_url')) db.exec(`ALTER TABLE radio_channel_episodes ADD COLUMN commercial2_audio_url TEXT;`);
+  if (!epCols.includes('commercial2_advert_id')) db.exec(`ALTER TABLE radio_channel_episodes ADD COLUMN commercial2_advert_id INTEGER;`);
 
   const recCols = (db.prepare(`PRAGMA table_info(receipts)`).all() as Array<{ name: string }>).map((c) => c.name);
   if (!recCols.includes('receipt_time')) db.exec(`ALTER TABLE receipts ADD COLUMN receipt_time TEXT;`);
@@ -710,8 +777,26 @@ export function createDatabase(dbPath?: string): DatabaseSync {
 
   const topicCols = (db.prepare(`PRAGMA table_info(radio_channel_topics)`).all() as Array<{ name: string }>).map((c) => c.name);
   if (!topicCols.includes('script_guidance')) db.exec(`ALTER TABLE radio_channel_topics ADD COLUMN script_guidance TEXT;`);
+  if (!topicCols.includes('duration_minutes')) db.exec(`ALTER TABLE radio_channel_topics ADD COLUMN duration_minutes INTEGER NOT NULL DEFAULT 30;`);
+  if (!topicCols.includes('segments_json')) db.exec(`ALTER TABLE radio_channel_topics ADD COLUMN segments_json TEXT NOT NULL DEFAULT '[]';`);
+  if (!topicCols.includes('trend_sources_json')) db.exec(`ALTER TABLE radio_channel_topics ADD COLUMN trend_sources_json TEXT NOT NULL DEFAULT '[]';`);
+  if (!topicCols.includes('presenter_name')) db.exec(`ALTER TABLE radio_channel_topics ADD COLUMN presenter_name TEXT;`);
+  if (!topicCols.includes('presenter_voice')) db.exec(`ALTER TABLE radio_channel_topics ADD COLUMN presenter_voice TEXT;`);
+  if (!topicCols.includes('cohost_name')) db.exec(`ALTER TABLE radio_channel_topics ADD COLUMN cohost_name TEXT;`);
+  if (!topicCols.includes('cohost_voice')) db.exec(`ALTER TABLE radio_channel_topics ADD COLUMN cohost_voice TEXT;`);
+  if (!topicCols.includes('scheduled_date')) db.exec(`ALTER TABLE radio_channel_topics ADD COLUMN scheduled_date TEXT;`);
+  if (!topicCols.includes('scheduled_day_index')) db.exec(`ALTER TABLE radio_channel_topics ADD COLUMN scheduled_day_index INTEGER DEFAULT 1;`);
+  if (!topicCols.includes('music_track_ids_json')) db.exec(`ALTER TABLE radio_channel_topics ADD COLUMN music_track_ids_json TEXT NOT NULL DEFAULT '[]';`);
+
+  const dpCols = (db.prepare(`PRAGMA table_info(radio_music_dayparts)`).all() as Array<{ name: string }>).map((c) => c.name);
+  if (!dpCols.includes('presenter_name')) db.exec(`ALTER TABLE radio_music_dayparts ADD COLUMN presenter_name TEXT;`);
+  if (!dpCols.includes('presenter_voice')) db.exec(`ALTER TABLE radio_music_dayparts ADD COLUMN presenter_voice TEXT;`);
+  if (!dpCols.includes('cohost_name')) db.exec(`ALTER TABLE radio_music_dayparts ADD COLUMN cohost_name TEXT;`);
+  if (!dpCols.includes('cohost_voice')) db.exec(`ALTER TABLE radio_music_dayparts ADD COLUMN cohost_voice TEXT;`);
 
   db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_ai_2day_schedule_date ON ai_2day_program_schedule(day_number, slot_index, channel_id);
+    CREATE INDEX IF NOT EXISTS idx_advert_image_pool_status ON advert_image_pool(status, id DESC);
     CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
     CREATE INDEX IF NOT EXISTS idx_receipts_user_created ON receipts(user_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_receipts_merchant_date ON receipts(merchant_name, receipt_date, receipt_number);
@@ -800,6 +885,9 @@ function seedInitialData(db: DatabaseSync) {
     ['live_video_require_phone_verified', '0', 'When 1, requires +260 SMS phone verification by default on new live video streams'],
     ['live_video_youtube_default_channel_url', '', 'Default Google YouTube channel or Studio Live URL prefilled in admin live stream setup'],
     ['live_video_rtmp_ingest_base', 'rtmp://a.rtmp.youtube.com/live2', 'Default YouTube / RTMP ingest server endpoint displayed during admin live setup'],
+    ['ai_autopilot_enabled', '1', 'When 1, Zoin AI autonomously generates music channels, 2-day >=30m talk shows, and adverts on autopilot'],
+    ['ai_autopilot_last_run_at', '', 'ISO timestamp of the most recent autonomous AI director run'],
+    ['ai_autopilot_last_summary_json', '{}', 'JSON summary of actions prepared by the most recent autonomous AI director run'],
   ];
 
   const insertSetting = db.prepare(
@@ -1140,72 +1228,17 @@ function ensureRadioVisualDefaults(db: DatabaseSync) {
        AND lower(COALESCE(album_name, '')) != 'zoin studio vault'`
   ).run('/src/assets/images/album_cairo_sunset_1796492241983.jpg');
 
-  const seededAdsFlag = (
-    db.prepare(`SELECT value FROM settings WHERE key = 'default_radio_adverts_seeded'`).get() as
-      | { value: string }
-      | undefined
-  )?.value;
-  const hasDeleteAdvertAudit = Boolean(
-    db.prepare(`SELECT id FROM audit_logs WHERE action = 'DELETE_RADIO_ADVERT' LIMIT 1`).get()
-  );
-  const adCount = (db.prepare('SELECT COUNT(*) as c FROM radio_adverts').get() as { c: number }).c;
-
-  if (seededAdsFlag === '1' || hasDeleteAdvertAudit || adCount > 0) {
-    if (seededAdsFlag !== '1') {
-      db.prepare(
-        `INSERT INTO settings (key, value, description)
-         VALUES ('default_radio_adverts_seeded', '1', 'Marks initial starter radio adverts as already provisioned')
-         ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
-      ).run();
-    }
-  } else {
-    const camps = db.prepare(`SELECT id, brand_name, sponsor_slide_title, sponsor_slide_body FROM campaigns WHERE status = 'active' ORDER BY id ASC LIMIT 2`).all() as Array<{
-      id: number;
-      brand_name: string;
-      sponsor_slide_title: string | null;
-      sponsor_slide_body: string | null;
-    }>;
-
-    const c1 = camps[0];
-    const c2 = camps[1];
-
-    db.prepare(`
-      INSERT INTO radio_adverts (campaign_id, brand_name, title, body, image_url, claim_code, juzzup_reward, source_urls_json, is_active)
-      VALUES (?, ?, ?, ?, ?, ?, ?, '[]', 1)
-    `).run(
-      c1?.id ?? null,
-      c1?.brand_name || 'Trade Kings Zambia',
-      c1?.sponsor_slide_title || 'Fresh Clean with Boom Force',
-      c1?.sponsor_slide_body || 'Save up to K15 on 2kg Boom packs this week at Shoprite and Pick n Pay.',
-      '/src/assets/images/advert_boom_detergent_1796492243783.jpg',
-      'BOOMZOIN',
-      1
-    );
-
-    db.prepare(`
-      INSERT INTO radio_adverts (campaign_id, brand_name, title, body, image_url, claim_code, juzzup_reward, source_urls_json, is_active)
-      VALUES (?, ?, ?, ?, ?, ?, ?, '[]', 1)
-    `).run(
-      c2?.id ?? null,
-      c2?.brand_name || 'Zambeef Products',
-      c2?.sponsor_slide_title || 'Zambeef Farm-Fresh Everyday',
-      c2?.sponsor_slide_body || '100% Zambian-raised chicken & fresh Zammilk daily across Lusaka and Copperbelt.',
-      '/src/assets/images/advert_zambeef_fresh_1796492244747.jpg',
-      'ZAMFRESH',
-      1
-    );
-
-    db.prepare(
-      `INSERT INTO settings (key, value, description)
-       VALUES ('default_radio_adverts_seeded', '1', 'Marks initial starter radio adverts as already provisioned')
-       ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
-    ).run();
-  }
+  db.prepare(
+    `INSERT INTO settings (key, value, description)
+     VALUES ('default_radio_adverts_seeded', '1', 'Marks initial starter radio adverts check complete without demo ads')
+     ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
+  ).run();
 }
 
 function ensureRadioChannelDefaults(db: DatabaseSync) {
   const themedCovers: Record<string, string> = {
     'zoin-music': '/src/assets/images/album_cairo_sunset_1796492241983.jpg',
+    'zoin-main-news': '/src/assets/images/album_muli_shani_1796492243991.jpg',
     finance: '/src/assets/images/channel_finance_markets_1796551098895.jpg',
     agribusiness: '/src/assets/images/channel_agribusiness_harvest_1796551097337.jpg',
     'tech-startups': '/src/assets/images/channel_tech_startups_1796551098623.jpg',
@@ -1282,6 +1315,27 @@ function ensureRadioChannelDefaults(db: DatabaseSync) {
       142,
       180,
       1,
+    ],
+    [
+      'zoin-main-news',
+      'Zoin Main News Channel',
+      'News & Current Affairs',
+      'Every hour on the dot (:00–:15 CAT, 15 mins): AI-synthesized multi-channel news starting with Zambia, then Africa, then the World — with live advert breaks.',
+      'podcast_talk',
+      'ai_dual',
+      1,
+      'Chipo Bwalya',
+      'Kore',
+      'Musonda Tembo',
+      'Fenrir',
+      'Top-of-the-hour 15-minute multi-source news bulletin strictly ordered: (1) Zambia national & local news, (2) Africa & SADC developments, (3) World news & global markets, woven with 2 sponsor advert slots.',
+      '#DC2626',
+      themedCovers['zoin-main-news'],
+      null,
+      'English',
+      168,
+      900,
+      2,
     ],
     [
       'finance',
@@ -1478,12 +1532,17 @@ function ensureRadioChannelDefaults(db: DatabaseSync) {
     upsert.run(...row);
   }
 
-  // Enforce strict rule: Zoin Live Music Mix is the ONLY music station; all others are podcast_talk
-  db.prepare(`UPDATE radio_channels SET format = 'podcast_talk', dual_host = 1 WHERE slug != 'zoin-music' AND format != 'podcast_talk'`).run();
+  // Keep the seeded talk channels (including Zoin Main News) as podcast_talk while allowing AI & Admin to create dedicated music_mix channels
+  db.prepare(
+    `UPDATE radio_channels
+     SET format = 'podcast_talk', dual_host = 1
+     WHERE slug IN ('zoin-main-news', 'finance', 'agribusiness', 'tech-startups', 'campus-youth', 'copper-energy', 'sports-arena', 'gospel-inspiration', 'wellness-hustle', 'town-hall')
+       AND format != 'podcast_talk'`
+  ).run();
 
   // Keep default artwork domain-themed when using generic placeholders
   for (const [slug, cover] of Object.entries(themedCovers)) {
-    if (slug === 'sports-arena' || slug === 'gospel-inspiration' || slug === 'town-hall' || slug === 'zoin-music') continue;
+    if (slug === 'sports-arena' || slug === 'gospel-inspiration' || slug === 'town-hall' || slug === 'zoin-music' || slug === 'zoin-main-news') continue;
     db.prepare(
       `UPDATE radio_channels
        SET cover_image_url = ?
@@ -1617,30 +1676,35 @@ function ensureRadioChannelTopicDefaults(db: DatabaseSync) {
   const countForChannel = db.prepare(`SELECT COUNT(*) as c FROM radio_channel_topics WHERE channel_id = ?`);
   const insertTopic = db.prepare(`
     INSERT INTO radio_channel_topics (
-      channel_id, title, topic_brief, hour_slot, interaction_mode, cover_image_url, sort_order, is_active
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+      channel_id, title, topic_brief, duration_minutes, hour_slot, interaction_mode, cover_image_url, sort_order, is_active
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
   `);
 
   for (const ch of channels) {
     const existingForCh = (countForChannel.get(ch.id) as { c: number }).c;
     if (existingForCh > 0) continue;
-    const list = topicsBySlug[ch.slug] || [
-      {
-        title: `${ch.slug.replace(/-/g, ' ')} Special Hour`,
-        brief: 'In-depth Zambian and global insights tailored to listeners tuned in this hour.',
-        mode: (ch.interaction_mode === 'ai_live_interview' ? 'ai_live_interview' : 'ai_dual') as 'ai_dual' | 'ai_live_interview',
-      },
-    ];
+    const list =
+      ch.slug === 'zoin-main-news'
+        ? [
+            {
+              title: 'Top-of-the-Hour 15m News: Zambia → Africa → World',
+              brief:
+                '15-minute hourly news bulletin airing every hour on the dot (:00–:15 CAT): Zambia Desk first, Advert Slot 1, Africa Desk, Advert Slot 2, and World Headlines.',
+              mode: 'ai_dual' as const,
+            },
+          ]
+        : topicsBySlug[ch.slug] || [
+            {
+              title: `${ch.slug.replace(/-/g, ' ')} Special Hour`,
+              brief: 'In-depth Zambian and global insights tailored to listeners tuned in this hour.',
+              mode: (ch.interaction_mode === 'ai_live_interview' ? 'ai_live_interview' : 'ai_dual') as
+                | 'ai_dual'
+                | 'ai_live_interview',
+            },
+          ];
     list.forEach((item, idx) => {
-      insertTopic.run(
-        ch.id,
-        item.title,
-        item.brief,
-        null,
-        item.mode || null,
-        ch.cover_image_url,
-        idx + 1
-      );
+      const dur = ch.slug === 'zoin-main-news' ? 15 : 30;
+      insertTopic.run(ch.id, item.title, item.brief, dur, null, item.mode || null, ch.cover_image_url, idx + 1);
     });
   }
 }
@@ -1722,17 +1786,33 @@ function ensureNetworkBookingsDefaults(db: DatabaseSync) {
 
 function ensureRadioMusicDaypartsDefaults(db: DatabaseSync) {
   const count = (db.prepare('SELECT COUNT(*) as c FROM radio_music_dayparts').get() as { c: number }).c;
-  if (count > 0) return;
+  if (count === 0) {
+    const insert = db.prepare(`
+      INSERT INTO radio_music_dayparts (name, start_hour, end_hour, genres_json, track_ids_json, shuffle_mode, is_active, sort_order, presenter_name, presenter_voice, cohost_name, cohost_voice)
+      VALUES (?, ?, ?, ?, '[]', 0, 1, ?, ?, ?, ?, ?)
+    `);
 
-  const insert = db.prepare(`
-    INSERT INTO radio_music_dayparts (name, start_hour, end_hour, genres_json, track_ids_json, shuffle_mode, is_active, sort_order)
-    VALUES (?, ?, ?, ?, '[]', 0, 1, ?)
-  `);
+    insert.run('Breakfast Drive (CAT)', 5, 10, JSON.stringify(['Zed Afro-Pop', 'Gospel', 'R&B / Soul']), 1, 'DJ Mwape', 'Puck', 'Chipo Bwalya', 'Kore');
+    insert.run('Midday Hustle (CAT)', 10, 15, JSON.stringify(['Zed Beats', 'Afrobeats', 'Kalindula']), 2, 'Tasha Phiri', 'Zephyr', null, null);
+    insert.run('Evening Rush & Club Mix (CAT)', 15, 22, JSON.stringify(['Zed Beats', 'Zambian Hip-Hop', 'Amapiano', 'Zed Dancehall']), 3, 'Bungu Mutale', 'Charon', 'DJ Mwape', 'Puck');
+    insert.run('Late Night Chill (CAT)', 22, 5, JSON.stringify(['R&B / Soul', 'Kalindula', 'Zed Afro-Pop', 'Zamrock']), 4, 'Musonda Tembo', 'Fenrir', null, null);
+    return;
+  }
 
-  insert.run('Breakfast Drive (CAT)', 5, 10, JSON.stringify(['Zed Afro-Pop', 'Gospel', 'R&B / Soul']), 1);
-  insert.run('Midday Hustle (CAT)', 10, 15, JSON.stringify(['Zed Beats', 'Afrobeats', 'Kalindula']), 2);
-  insert.run('Evening Rush & Club Mix (CAT)', 15, 22, JSON.stringify(['Zed Beats', 'Zambian Hip-Hop', 'Amapiano', 'Zed Dancehall']), 3);
-  insert.run('Late Night Chill (CAT)', 22, 5, JSON.stringify(['R&B / Soul', 'Kalindula', 'Zed Afro-Pop', 'Zamrock']), 4);
+  // Gently backfill seeded dayparts if presenter_name is unset
+  const seedDefaults: Record<string, [string, string, string | null, string | null]> = {
+    'Breakfast Drive (CAT)': ['DJ Mwape', 'Puck', 'Chipo Bwalya', 'Kore'],
+    'Midday Hustle (CAT)': ['Tasha Phiri', 'Zephyr', null, null],
+    'Evening Rush & Club Mix (CAT)': ['Bungu Mutale', 'Charon', 'DJ Mwape', 'Puck'],
+    'Late Night Chill (CAT)': ['Musonda Tembo', 'Fenrir', null, null],
+  };
+  for (const [name, [pName, pVoice, cName, cVoice]] of Object.entries(seedDefaults)) {
+    db.prepare(
+      `UPDATE radio_music_dayparts
+       SET presenter_name = ?, presenter_voice = ?, cohost_name = ?, cohost_voice = ?
+       WHERE name = ? AND presenter_name IS NULL`
+    ).run(pName, pVoice, cName, cVoice, name);
+  }
 }
 
 function repairAndRecoverTracksDb(db: DatabaseSync) {
@@ -1957,42 +2037,11 @@ export function ensure24HourBroadcastSchedule(db: DatabaseSync): void {
     }
   }
 
-  const seededMtnFlag = (
-    db.prepare(`SELECT value FROM settings WHERE key = 'default_mtn_advert_seeded'`).get() as
-      | { value: string }
-      | undefined
-  )?.value;
-  const hasMtn = db.prepare(`SELECT id FROM radio_adverts WHERE lower(brand_name) LIKE '%mtn%' LIMIT 1`).get();
-  const hasDeleteAdvertAudit = Boolean(
-    db.prepare(`SELECT id FROM audit_logs WHERE action = 'DELETE_RADIO_ADVERT' LIMIT 1`).get()
-  );
-
-  if (seededMtnFlag === '1' || hasMtn || hasDeleteAdvertAudit) {
-    if (seededMtnFlag !== '1') {
-      db.prepare(
-        `INSERT INTO settings (key, value, description)
-         VALUES ('default_mtn_advert_seeded', '1', 'Marks initial starter MTN advert as already provisioned')
-         ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
-      ).run();
-    }
-  } else {
-    db.prepare(`
-      INSERT INTO radio_adverts (
-        campaign_id, brand_name, title, body, image_url, duration_sec,
-        voice_style, cta_type, cta_value, daypart_tier, claim_code, juzzup_reward, source_urls_json, is_active
-      ) VALUES (NULL, ?, ?, ?, ?, 30, 'energetic', 'USSD', '*115#', 'morning_peak', 'MTNZOIN', 2, '[]', 1)
-    `).run(
-      'MTN Zambia',
-      'MTN MoMo & 5G Data Bundles',
-      'Dial *115# for instant MTN MoMo cash-outs and low-data streaming bundles built for Zoin Radio listeners across all 10 provinces.',
-      '/src/assets/images/channel_tech_startups_1796551098623.jpg'
-    );
-    db.prepare(
-      `INSERT INTO settings (key, value, description)
-       VALUES ('default_mtn_advert_seeded', '1', 'Marks initial starter MTN advert as already provisioned')
-       ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
-    ).run();
-  }
+  db.prepare(
+    `INSERT INTO settings (key, value, description)
+     VALUES ('default_mtn_advert_seeded', '1', 'Marks starter radio advert provisioning disabled')
+     ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
+  ).run();
 }
 
 export function get24HourScheduleRows(db: DatabaseSync): HourlyBroadcastScriptBlock[] {

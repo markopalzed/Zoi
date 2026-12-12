@@ -16,6 +16,19 @@ import {
 } from './ledger.ts';
 import { checkpointDb, get24HourScheduleRows, getEffectiveCatHourOverride } from './db.ts';
 import {
+  buildRadioEcosystemSnapshot,
+  getLusakaCatDateYmd,
+  insert30MinChannelTopic,
+  listAdvertImagePool,
+  listTwoDayProgramSchedule,
+  markAdvertPoolItemUsed,
+  upsertTwoDayProgramSlot,
+  type AdvertImagePoolItem,
+  type HydratedTwoDaySlot,
+  type TopicSegmentBlock,
+  type TrendSourceLink,
+} from './advertsPool.ts';
+import {
   apply24hBroadcastPackImport,
   getDynamicBroadcastTokens,
   invalidateHourAudioCache,
@@ -829,6 +842,89 @@ Return JSON { title, summary, part1Script, commercialScript, part2Script }.`;
     durationSec: estDurationSec,
     sources: sources.slice(0, 4),
   };
+}
+
+export async function synthesizeMainNewsBulletinAudioWithGemini(params: {
+  hourWindow: string;
+  hostOneName: string;
+  hostOneVoice: string;
+  hostTwoName?: string | null;
+  hostTwoVoice?: string | null;
+  part1ZambiaScript: string;
+  commercial1Script: string;
+  part2AfricaScript: string;
+  commercial2Script: string;
+  part3WorldScript: string;
+}): Promise<{
+  audioBase64: string;
+  commercialAudioBase64: string | null;
+  part2AudioBase64: string | null;
+  commercial2AudioBase64: string | null;
+  part3AudioBase64: string | null;
+  durationSec: number;
+}> {
+  const p1 = pickPresenterPersona(params.hostOneName || params.hostOneVoice);
+  const p2 = params.hostTwoName
+    ? pickPresenterPersona(params.hostTwoName || params.hostTwoVoice, 'cohost')
+    : null;
+  const dualOpts = {
+    dualHost: Boolean(params.hostTwoName),
+    mood: `authoritative crisp broadcast news anchor (${params.hourWindow})`,
+    voiceName: p1.voice,
+    hostOneName: params.hostOneName,
+    hostOneVoice: p1.voice,
+    hostTwoName: params.hostTwoName || undefined,
+    hostTwoVoice: p2?.voice || params.hostTwoVoice || undefined,
+  };
+
+  const [audioBase64, commercialAudioBase64, part2AudioBase64, commercial2AudioBase64, part3AudioBase64] =
+    await Promise.all([
+      synthesizeNaturalPresenterVoice(params.part1ZambiaScript, dualOpts),
+      synthesizeNaturalPresenterVoice(params.commercial1Script, {
+        dualHost: false,
+        mood: 'crisp upbeat commercial radio spot',
+        voiceName: p1.voice,
+      }).catch(() => null),
+      synthesizeNaturalPresenterVoice(params.part2AfricaScript, dualOpts).catch(() => null),
+      synthesizeNaturalPresenterVoice(params.commercial2Script, {
+        dualHost: false,
+        mood: 'crisp upbeat commercial radio spot',
+        voiceName: p2?.voice || p1.voice,
+      }).catch(() => null),
+      synthesizeNaturalPresenterVoice(params.part3WorldScript, dualOpts).catch(() => null),
+    ]);
+
+  if (!audioBase64) {
+    throw new Error('Failed to synthesize Zoin Main News Channel broadcast audio');
+  }
+
+  return {
+    audioBase64,
+    commercialAudioBase64,
+    part2AudioBase64,
+    commercial2AudioBase64,
+    part3AudioBase64,
+    durationSec: 900,
+  };
+}
+
+export async function synthesizeMainNewsSingleStoryAudioWithGemini(params: {
+  scriptText: string;
+  presenterName?: string;
+  presenterVoice?: string;
+}): Promise<string> {
+  const persona = pickPresenterPersona(params.presenterName || params.presenterVoice || 'Chipo Bwalya');
+  const audioBase64 = await synthesizeNaturalPresenterVoice(params.scriptText, {
+    dualHost: false,
+    mood: 'clear authoritative audible web news reader',
+    voiceName: persona.voice,
+    hostOneName: params.presenterName || persona.name,
+    hostOneVoice: persona.voice,
+  });
+  if (!audioBase64) {
+    throw new Error('Failed to synthesize audible web news reading');
+  }
+  return audioBase64;
 }
 
 export async function generateChannelThemeCoverWithGemini(params: {
@@ -3225,6 +3321,1329 @@ Formatting rules for every speaker script (segment1Script..segment4Script):
   };
 }
 
+export interface DiscoveredZambiaTrend {
+  topicTitle: string;
+  platformOrSource: string;
+  whyTrending: string;
+  recommendedChannelSlug: string;
+  suggestedNewChannelName: string | null;
+  suggested30MinAngle: string;
+  keywords: string[];
+}
+
+export async function searchZambiaSocialTrendsWithGemini(params: {
+  focusArea?: string;
+  channelsContext?: string;
+}): Promise<{
+  summary: string;
+  trends: DiscoveredZambiaTrend[];
+  sources: TrendSourceLink[];
+}> {
+  const ai = getAiClient();
+  const focus = (params.focusArea || 'all').trim();
+  const queries =
+    focus && focus.toLowerCase() !== 'all'
+      ? [
+          `${focus} trending Zambia social media TikTok Facebook X 2026`,
+          `Zambia latest viral news Lusaka Copperbelt ${focus}`,
+        ]
+      : [
+          'What is trending in Zambia social media Facebook TikTok X today',
+          'Zambia viral conversations Lusaka Copperbelt economy music sports youth',
+        ];
+
+  const groundedPromise =
+    googleSearchCooldownUntil <= Date.now()
+      ? generateContentWithModelFallback(
+          ai,
+          (model) => ({
+            model,
+            contents: `Search online via Google Search for what is actively trending right now on Zambian social media (Facebook Zambia, TikTok Zambia, X/Twitter Zambia, Lusaka Times, Zambian Watchdog / Mwebantu / Diamond TV / ZNBC conversations) and public web search.
+Focus area: "${focus}".
+${params.channelsContext ? `Existing Zoin Radio Channels:\n${params.channelsContext}` : ''}
+
+List concrete, verifiable trending discussions, viral cultural moments, consumer pain points, music/entertainment waves, sports fixtures, fintech/Kwacha/energy talks, and agribusiness updates happening in Zambia right now.`,
+            config: { tools: [{ googleSearch: {} }] },
+          }),
+          ['gemini-4-hydrogen', 'gemini-4-neon'],
+          { timeoutMs: 12_000, cooldownMs: 0, retryTransientPasses: 0 }
+        ).catch(() => {
+          googleSearchCooldownUntil = Date.now() + 2 * 60_000;
+          return null;
+        })
+      : Promise.resolve(null);
+
+  const [groundedResp, liveWeb] = await Promise.all([
+    groundedPromise,
+    searchLiveWebSources(queries).catch(() => ({ factsText: '', sources: [] as TrendSourceLink[] })),
+  ]);
+
+  const sources: TrendSourceLink[] = [];
+  const seenUri = new Set<string>();
+  const addSrc = (title: string, uri: string) => {
+    const clean = (uri || '').trim();
+    if (!clean || seenUri.has(clean)) return;
+    seenUri.add(clean);
+    sources.push({ title: (title || clean).trim(), uri: clean });
+  };
+
+  const chunks = groundedResp?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+  for (const c of chunks) {
+    const web = (c as { web?: { uri?: string; title?: string } })?.web;
+    if (web?.uri) addSrc(web.title || web.uri, web.uri);
+  }
+  for (const s of liveWeb.sources) addSrc(s.title, s.uri);
+
+  const rawFacts = [groundedResp?.text || '', liveWeb.factsText || ''].filter(Boolean).join('\n\n').trim();
+
+  const structureResp = await generateContentWithModelFallback(
+    ai,
+    (model) => ({
+      model,
+      contents: `Turn the live Zambian social media & web research below into 4–6 actionable radio programming trends for Zoin Radio (Zambia).
+${params.channelsContext ? `Existing Radio Channels (prefer matching slug unless a brand-new trending niche clearly deserves its own channel):\n${params.channelsContext}` : ''}
+
+Live Research Data:
+${rawFacts || `Focus area: ${focus} in Zambia`}
+
+Return strict JSON { summary, trends } where each item in trends has:
+- topicTitle: crisp radio-ready topic title
+- platformOrSource: e.g. "TikTok & Facebook Zambia", "X Zambia", "Lusaka News & Web Search"
+- whyTrending: 1-2 sentences explaining what Zambians are talking about and why it matters
+- recommendedChannelSlug: best matching existing channel slug (or new slug like "zed-entertainment" if a new channel is recommended)
+- suggestedNewChannelName: null if an existing channel fits, OR a clean new radio channel name if there is a clear gap
+- suggested30MinAngle: specific 30-minute show discussion hook for hosts & listeners
+- keywords: 3-5 keywords`,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            summary: { type: Type.STRING },
+            trends: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  topicTitle: { type: Type.STRING },
+                  platformOrSource: { type: Type.STRING },
+                  whyTrending: { type: Type.STRING },
+                  recommendedChannelSlug: { type: Type.STRING },
+                  suggestedNewChannelName: { type: Type.STRING },
+                  suggested30MinAngle: { type: Type.STRING },
+                  keywords: { type: Type.ARRAY, items: { type: Type.STRING } },
+                },
+                required: [
+                  'topicTitle',
+                  'platformOrSource',
+                  'whyTrending',
+                  'recommendedChannelSlug',
+                  'suggested30MinAngle',
+                ],
+              },
+            },
+          },
+          required: ['summary', 'trends'],
+        },
+      },
+    }),
+    ['gemini-4-hydrogen', 'gemini-4-neon'],
+    { timeoutMs: 25_000, cooldownMs: 60_000 }
+  );
+
+  let parsed = { summary: rawFacts.slice(0, 400), trends: [] as DiscoveredZambiaTrend[] };
+  try {
+    const obj = JSON.parse((structureResp.text || '{}').trim()) as {
+      summary?: string;
+      trends?: DiscoveredZambiaTrend[];
+    };
+    parsed = {
+      summary: (obj.summary || rawFacts.slice(0, 400) || 'Zambia social trend scan complete.').trim(),
+      trends: Array.isArray(obj.trends) ? obj.trends.slice(0, 6) : [],
+    };
+  } catch {
+    // Keep safe fallback
+  }
+
+  return {
+    summary: parsed.summary,
+    trends: parsed.trends,
+    sources: sources.slice(0, 8),
+  };
+}
+
+export async function generate30MinRadioTopicPackageWithGemini(params: {
+  channelName: string;
+  channelSlug: string;
+  channelCategory: string;
+  languageFocus?: string;
+  topicTitle: string;
+  trendContext: string;
+  interactionMode?: 'ai_dual' | 'ai_live_interview';
+  hostOneName?: string;
+  hostTwoName?: string | null;
+  sponsorName?: string | null;
+}): Promise<{
+  title: string;
+  topicBrief: string;
+  segments: TopicSegmentBlock[];
+  scriptGuidance: string;
+  durationMinutes: number;
+}> {
+  const ai = getAiClient();
+  const h1 = params.hostOneName || 'Musonda Tembo';
+  const h2 = params.hostTwoName || 'Chipo Bwalya';
+
+  const prompt = `You are the Senior Executive Radio Producer for "${params.channelName}" (${params.channelCategory}) on Zoin Radio in Zambia.
+Design a complete **30-MINUTE LIVE RADIO TOPIC PACKAGE** (exact broadcast length: 30 minutes) grounded in the Zambian social/search trend below:
+
+Topic Title Seed: ${params.topicTitle}
+Trend & Research Context: ${params.trendContext}
+Channel Hosts: ${params.interactionMode === 'ai_live_interview' ? `${h1} (AI Interviewer + Live Guest Call-In)` : `${h1} & ${h2} (Dual-Host Debate)`}
+Language Focus: ${params.languageFocus || 'English with natural Bemba/Nyanja greetings'}
+Sponsor Context: ${params.sponsorName || 'Zoin Verified Rewards'}
+
+Build a structured 30-minute rundown across 4 timed blocks totaling 30 minutes:
+1. "00:00–06:00" (6 mins): Cold Open, Viral Hook & Why Zambia Is Talking About This Today
+2. "06:00–16:00" (10 mins): Deep-Dive Analysis, Real Numbers & Provincial Context (Lusaka, Copperbelt, Rural Zambia)
+3. "16:00–24:00" (8 mins): Listener Debate, Social Media Comments & Live Guest / Caller Questions
+4. "24:00–30:00" (6 mins): Actionable Takeaways, Community Tips, Sponsor Tie-In & Next-Show Handover
+
+Return strict JSON with:
+- title: compelling 30-minute show topic title
+- topicBrief: rich 2-3 sentence summary of what the 30-minute show covers for listeners & program guide
+- segments: array of EXACTLY 4 objects [{ window, title, durationMinutes, talkingPoints (array of 3-5 concrete bullet points), presenterCue }] where durationMinutes sums to 30 (6, 10, 8, 6)
+- presenterDialogueScript: detailed presenter cue sheet & opening/segment dialogue guide (~450-650 words across all 4 segments with host lines, exact Zambian examples, listener questions, and transitions) so the 30-minute broadcast stays tightly paced and authentic.`;
+
+  const resp = await generateContentWithModelFallback(
+    ai,
+    (model) => ({
+      model,
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            topicBrief: { type: Type.STRING },
+            segments: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  window: { type: Type.STRING },
+                  title: { type: Type.STRING },
+                  durationMinutes: { type: Type.INTEGER },
+                  talkingPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  presenterCue: { type: Type.STRING },
+                },
+                required: ['window', 'title', 'durationMinutes', 'talkingPoints', 'presenterCue'],
+              },
+            },
+            presenterDialogueScript: { type: Type.STRING },
+          },
+          required: ['title', 'topicBrief', 'segments', 'presenterDialogueScript'],
+        },
+      },
+    }),
+    ['gemini-4-hydrogen', 'gemini-4-neon'],
+    { timeoutMs: 28_000, cooldownMs: 60_000 }
+  );
+
+  const parsed = JSON.parse((resp.text || '{}').trim()) as {
+    title?: string;
+    topicBrief?: string;
+    segments?: TopicSegmentBlock[];
+    presenterDialogueScript?: string;
+  };
+
+  const segments: TopicSegmentBlock[] =
+    Array.isArray(parsed.segments) && parsed.segments.length > 0
+      ? parsed.segments.slice(0, 6).map((s, idx) => ({
+          window: String(s.window || `Segment ${idx + 1}`),
+          title: String(s.title || `Part ${idx + 1}`),
+          durationMinutes: Math.max(3, Math.min(15, Number(s.durationMinutes || 7))),
+          talkingPoints: Array.isArray(s.talkingPoints) ? s.talkingPoints.map(String).filter(Boolean) : [],
+          presenterCue: String(s.presenterCue || ''),
+        }))
+      : [
+          {
+            window: '00:00–06:00',
+            title: 'Viral Open & Local Hook',
+            durationMinutes: 6,
+            talkingPoints: [params.trendContext.slice(0, 180)],
+            presenterCue: `${h1} opens with today's trending conversation across Zambia.`,
+          },
+          {
+            window: '06:00–16:00',
+            title: 'Deep-Dive Context & Analysis',
+            durationMinutes: 10,
+            talkingPoints: ['Breakdown of consumer & community impact across Lusaka & Copperbelt'],
+            presenterCue: 'Explore practical facts and local perspectives.',
+          },
+          {
+            window: '16:00–24:00',
+            title: 'Listener Voices & Social Reactions',
+            durationMinutes: 8,
+            talkingPoints: ['Live call-in prompt & WhatsApp/Zoin shoutout reactions'],
+            presenterCue: 'Invite listeners to share lived experiences.',
+          },
+          {
+            window: '24:00–30:00',
+            title: 'Practical Takeaways & Wrap-Up',
+            durationMinutes: 6,
+            talkingPoints: ['Clear action steps for this week'],
+            presenterCue: 'Summarize top takeaways and tease next hour.',
+          },
+        ];
+
+  const segmentTotal = segments.reduce((sum, s) => sum + Number(s.durationMinutes || 0), 0);
+  if (segmentTotal < 30 && segments.length > 0) {
+    segments[segments.length - 1].durationMinutes += 30 - segmentTotal;
+  }
+  const totalDurationMinutes = Math.max(
+    30,
+    segments.reduce((sum, s) => sum + Number(s.durationMinutes || 0), 0)
+  );
+
+  const segmentSummaryText = segments
+    .map(
+      (s) =>
+        `[${s.window} · ${s.durationMinutes}m] ${s.title}\n${s.talkingPoints
+          .map((tp) => `• ${tp}`)
+          .join('\n')}\nCue: ${s.presenterCue}`
+    )
+    .join('\n\n');
+
+  const scriptGuidance = [
+    `=== ${totalDurationMinutes}-MINUTE SHOW RUNDOWN (${params.channelName}) ===`,
+    `Includes sponsored advert spot (${params.sponsorName || 'Zoin Verified Rewards'}) & Music Pool cues.`,
+    segmentSummaryText,
+    parsed.presenterDialogueScript ? `=== PRESENTER DIALOGUE & SCRIPT GUIDE ===\n${parsed.presenterDialogueScript.trim()}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  return {
+    title: (parsed.title || params.topicTitle).trim(),
+    topicBrief: (parsed.topicBrief || params.trendContext).trim(),
+    segments,
+    scriptGuidance,
+    durationMinutes: totalDurationMinutes,
+  };
+}
+
+export async function analyzeAndPlacePoolAdvertWithGemini(params: {
+  db: DatabaseSync;
+  adminId: number;
+  poolItem: AdvertImagePoolItem;
+  ecosystem: ReturnType<typeof buildRadioEcosystemSnapshot>;
+  synthesizeAudio?: boolean;
+}): Promise<{
+  poolId: number;
+  advertId: number;
+  brandName: string;
+  title: string;
+  body: string;
+  claimCode: string;
+  juzzupReward: number;
+  imageUrl: string;
+  audioUrl: string | null;
+  targetChannelSlugs: string[];
+  matchedGenres: string[];
+  placementRationale: string;
+  musicCorrelationNote: string;
+  campaignId: number | null;
+  sources: TrendSourceLink[];
+}> {
+  const ai = getAiClient();
+  const { poolItem, ecosystem } = params;
+  const imagePart = await loadImageAsInlineDataPart(poolItem.imageUrl);
+
+  const channelsMenu = ecosystem.channels
+    .filter((c) => Number(c.is_active) === 1)
+    .map(
+      (c) =>
+        `- slug="${String(c.slug)}" | name="${String(c.name)}" | category="${String(c.category)}" | listeners=${Number(
+          c.active_listeners || 0
+        )} | description="${String(c.description || '').slice(0, 120)}"`
+    )
+    .join('\n');
+
+  const campaignsMenu = ecosystem.activeCampaigns
+    .map((c) => `- id=${Number(c.id)} | brand="${String(c.brand_name)}" | title="${String(c.title)}"`)
+    .join('\n');
+
+  const decisionParts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+  if (imagePart) decisionParts.push(imagePart);
+  decisionParts.push({
+    text: `You are the AI Adverts & Placement Director for Zoin Radio in Zambia.
+An admin uploaded this image into the Adverts Image Pool:
+- Pool Asset ID: #${poolItem.id}
+- Admin Label: "${poolItem.label || 'Pool Upload'}"
+${poolItem.brandHint ? `- Brand Hint: "${poolItem.brandHint}"` : ''}
+${poolItem.notes ? `- Admin Notes: "${poolItem.notes}"` : ''}
+
+Inspect the visual content of the image carefully (product, brand/logo, lifestyle mood, demographics, price/value vibe, colors, Zambian consumer fit).
+Decide WHERE on Zoin Radio this advert will perform BEST and craft the complete live radio advert.
+
+Active Radio Channels on Zoin:
+${channelsMenu || '- slug="zoin-music" | name="Zoin Live Music Mix"'}
+
+Allowed Zoin Radio Music Genres:
+${CANONICAL_MUSIC_GENRES.join(', ')}
+
+Active Reward Campaigns (optional match):
+${campaignsMenu || '(none active)'}
+
+Return strict JSON with:
+- detectedBrand: exact brand/company name (from image or hint, or clean Zambian product brand)
+- title: punchy 3-7 word advert headline tailored to the image
+- body: concise 1-2 sentence promo copy tuned for Zambian shoppers & listeners
+- suggestedCode: crisp uppercase 6-10 alphanumeric promo claim code
+- juzzupReward: integer 1..5 appropriate for this offer
+- targetChannelSlugs: array of 1 to 3 channel slugs from the Active Radio Channels list where this advert will achieve the highest listener engagement & conversion
+- matchedGenres: array of 1 to 3 canonical music genres chosen ONLY from [${CANONICAL_MUSIC_GENRES.join(', ')}]
+- matchedCampaignId: matching active campaign ID integer from the list above, or null if standalone
+- placementRationale: 2 clear sentences explaining to the admin WHY you chose those specific radio channels & music genres for this image (audience fit, listening mindset, mood)
+- musicCorrelationNote: 1 crisp sentence explaining how the advert flows with those music genres
+- voiceoverScript: natural 25-35 word Zambian radio commercial script ready for broadcast
+- searchQuery: 1 short web search query (including "Zambia") to enrich/verify real product info if applicable`,
+  });
+
+  const decisionResp = await generateContentWithModelFallback(
+    ai,
+    (model) => ({
+      model,
+      contents: { parts: decisionParts },
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            detectedBrand: { type: Type.STRING },
+            title: { type: Type.STRING },
+            body: { type: Type.STRING },
+            suggestedCode: { type: Type.STRING },
+            juzzupReward: { type: Type.INTEGER },
+            targetChannelSlugs: { type: Type.ARRAY, items: { type: Type.STRING } },
+            matchedGenres: { type: Type.ARRAY, items: { type: Type.STRING } },
+            matchedCampaignId: { type: Type.INTEGER, nullable: true },
+            placementRationale: { type: Type.STRING },
+            musicCorrelationNote: { type: Type.STRING },
+            voiceoverScript: { type: Type.STRING },
+            searchQuery: { type: Type.STRING },
+          },
+          required: [
+            'detectedBrand',
+            'title',
+            'body',
+            'suggestedCode',
+            'targetChannelSlugs',
+            'matchedGenres',
+            'placementRationale',
+            'musicCorrelationNote',
+          ],
+        },
+      },
+    }),
+    ['gemini-4-hydrogen', 'gemini-4-neon'],
+    { timeoutMs: 30_000, cooldownMs: 60_000 }
+  );
+
+  const parsed = JSON.parse((decisionResp.text || '{}').trim()) as {
+    detectedBrand?: string;
+    title?: string;
+    body?: string;
+    suggestedCode?: string;
+    juzzupReward?: number;
+    targetChannelSlugs?: string[];
+    matchedGenres?: string[];
+    matchedCampaignId?: number | null;
+    placementRationale?: string;
+    musicCorrelationNote?: string;
+    voiceoverScript?: string;
+    searchQuery?: string;
+  };
+
+  const validChannelSlugs = new Set(ecosystem.channels.map((c) => String(c.slug)));
+  const chosenChannels = Array.from(
+    new Set((parsed.targetChannelSlugs || []).map((s) => String(s || '').trim()).filter((s) => validChannelSlugs.has(s)))
+  ).slice(0, 3);
+  if (chosenChannels.length === 0) {
+    chosenChannels.push(validChannelSlugs.has('zoin-music') ? 'zoin-music' : String(ecosystem.channels[0]?.slug || 'zoin-music'));
+  }
+
+  const normalizedGenres = Array.from(
+    new Set(
+      (parsed.matchedGenres && parsed.matchedGenres.length > 0 ? parsed.matchedGenres : ['Zed Afro-Pop', 'Zed Beats']).map(
+        (g) => normalizeCanonicalGenre(g)
+      )
+    )
+  ).slice(0, 3);
+
+  let sources: TrendSourceLink[] = [];
+  if (parsed.searchQuery?.trim()) {
+    const web = await searchLiveWebSources([cleanAdvertSearchQuery(parsed.searchQuery)]).catch(() => ({
+      factsText: '',
+      sources: [] as TrendSourceLink[],
+    }));
+    sources = web.sources.slice(0, 4);
+  }
+
+  const brandName = (poolItem.brandHint || parsed.detectedBrand || poolItem.label || 'Zoin Partner').trim();
+  const title = (parsed.title || `${brandName} Spotlight`).trim();
+  const body = (parsed.body || poolItem.notes || `Discover ${brandName} live on Zoin Radio.`).trim();
+  const claimCode = (parsed.suggestedCode || `ZOIN${poolItem.id}AD`)
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, 12);
+  const juzzupReward = Math.max(1, Math.min(10, Number(parsed.juzzupReward || 2)));
+  const placementRationale = (
+    parsed.placementRationale ||
+    `Matched visually to ${chosenChannels.join(', ')} and ${normalizedGenres.join(' / ')} listeners for highest conversion.`
+  ).trim();
+  const musicCorrelationNote = (
+    parsed.musicCorrelationNote || `Pairs naturally during ${normalizedGenres.join(' & ')} sessions.`
+  ).trim();
+
+  const validCampIds = new Set(ecosystem.activeCampaigns.map((c) => Number(c.id)));
+  const campaignId =
+    parsed.matchedCampaignId && validCampIds.has(Number(parsed.matchedCampaignId))
+      ? Number(parsed.matchedCampaignId)
+      : (ecosystem.activeCampaigns[0] ? Number(ecosystem.activeCampaigns[0].id) : null);
+
+  let audioUrl: string | null = null;
+  let durationSec = 30;
+  if (params.synthesizeAudio) {
+    try {
+      const spot = await generateAiAdSpotWithGemini({
+        brandName,
+        title,
+        scriptPrompt: parsed.voiceoverScript?.trim() || `${body} ${musicCorrelationNote}`,
+        durationSec: 30,
+        voiceStyle: 'energetic',
+        bedPreset: 'afropop',
+        autoDuck: true,
+        addSweeper: true,
+        claimCode,
+      });
+      audioUrl = spot.audioUrl;
+      durationSec = spot.durationSec;
+    } catch {
+      audioUrl = null;
+    }
+  }
+
+  const ins = params.db
+    .prepare(
+      `INSERT INTO radio_adverts (
+         campaign_id, brand_name, title, body, image_url, audio_url, duration_sec,
+         claim_code, juzzup_reward, source_urls_json, gallery_images_json,
+         matched_genres_json, music_correlation_note, target_channel_slugs_json,
+         placement_rationale, ai_prompt, is_active, approval_status, created_by
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending_review', ?)`
+    )
+    .run(
+      campaignId,
+      brandName,
+      title,
+      body,
+      poolItem.imageUrl,
+      audioUrl,
+      durationSec,
+      claimCode,
+      juzzupReward,
+      JSON.stringify(sources),
+      JSON.stringify([poolItem.imageUrl]),
+      JSON.stringify(normalizedGenres),
+      musicCorrelationNote,
+      JSON.stringify(chosenChannels),
+      placementRationale,
+      `pool:#${poolItem.id}`,
+      params.adminId
+    );
+
+  const advertId = Number(ins.lastInsertRowid);
+  params.db
+    .prepare(
+      `INSERT INTO settings (key, value, description)
+       VALUES ('default_radio_adverts_seeded', '1', 'Marks initial starter radio adverts as already provisioned'),
+              ('default_mtn_advert_seeded', '1', 'Marks initial starter MTN advert as already provisioned')
+       ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')`
+    )
+    .run();
+
+  markAdvertPoolItemUsed(params.db, poolItem.id, {
+    advertId,
+    placementChannelSlugs: chosenChannels,
+    placementRationale,
+    aiAnalysis: {
+      detectedBrand: brandName,
+      matchedGenres: normalizedGenres,
+      targetChannelSlugs: chosenChannels,
+      campaignId,
+    },
+  });
+
+  writeAuditLog(params.db, params.adminId, 'admin_ai', 'AI_POOL_CREATE_ADVERT', 'radio_advert', advertId, {
+    poolId: poolItem.id,
+    brandName,
+    title,
+    targetChannelSlugs: chosenChannels,
+    matchedGenres: normalizedGenres,
+    placementRationale,
+  });
+
+  return {
+    poolId: poolItem.id,
+    advertId,
+    brandName,
+    title,
+    body,
+    claimCode,
+    juzzupReward,
+    imageUrl: poolItem.imageUrl,
+    audioUrl,
+    targetChannelSlugs: chosenChannels,
+    matchedGenres: normalizedGenres,
+    placementRationale,
+    musicCorrelationNote,
+    campaignId,
+    sources,
+  };
+}
+
+function resolvePresenterPersonaByName(nameOrVoice?: string | null, fallbackIndex = 0): PresenterPersona {
+  if (nameOrVoice) {
+    const q = String(nameOrVoice).trim().toLowerCase();
+    const match = RADIO_PRESENTERS.find(
+      (p) => p.name.toLowerCase() === q || p.voice.toLowerCase() === q || p.name.toLowerCase().includes(q)
+    );
+    if (match) return match;
+  }
+  return RADIO_PRESENTERS[Math.abs(fallbackIndex) % RADIO_PRESENTERS.length];
+}
+
+function selectMusicTracksFromPool(
+  musicPoolTracks: Array<Record<string, unknown>>,
+  requestedIds: unknown[],
+  genreFocus?: string | null,
+  offsetSeed = 0,
+  targetCount = 4
+): number[] {
+  const validPool = musicPoolTracks
+    .map((t) => ({
+      id: Number(t.id),
+      genre: String(t.genre || ''),
+      plays: Number(t.plays_count || 0),
+    }))
+    .filter((t) => Number.isInteger(t.id) && t.id > 0);
+  if (validPool.length === 0) return [];
+
+  const validIdSet = new Set(validPool.map((t) => t.id));
+  const picked: number[] = [];
+  for (const raw of requestedIds || []) {
+    const id = Number(raw);
+    if (Number.isInteger(id) && validIdSet.has(id) && !picked.includes(id)) {
+      picked.push(id);
+    }
+  }
+
+  if (picked.length < targetCount) {
+    const needle = String(genreFocus || '').toLowerCase();
+    const genreMatches = needle
+      ? validPool.filter((t) => t.genre.toLowerCase().includes(needle) || needle.includes(t.genre.toLowerCase()))
+      : [];
+    const rotatedGenre = genreMatches.length
+      ? genreMatches.map((_, idx) => genreMatches[(idx + offsetSeed) % genreMatches.length])
+      : [];
+    const rotatedPool = validPool.map((_, idx) => validPool[(idx + offsetSeed) % validPool.length]);
+
+    for (const cand of [...rotatedGenre, ...rotatedPool]) {
+      if (picked.length >= targetCount) break;
+      if (!picked.includes(cand.id)) picked.push(cand.id);
+    }
+  }
+
+  return picked.slice(0, targetCount);
+}
+
+export async function generateTwoDayProgramPlanWithGemini(
+  db: DatabaseSync,
+  adminId: number,
+  options?: {
+    focusArea?: string;
+    slotsPerDay?: number;
+    dayNumber?: 1 | 2;
+    adminFeedback?: string;
+    trendContextSummary?: string;
+    sources?: TrendSourceLink[];
+  }
+): Promise<{
+  day1Date: string;
+  day2Date: string;
+  createdSlots: HydratedTwoDaySlot[];
+  summary: ReturnType<typeof listTwoDayProgramSchedule>['summary'];
+  sources: TrendSourceLink[];
+}> {
+  const ai = getAiClient();
+  const ecosystem = buildRadioEcosystemSnapshot(db);
+  const day1Date = getLusakaCatDateYmd(0);
+  const day2Date = getLusakaCatDateYmd(1);
+  const targetDay = options?.dayNumber === 1 || options?.dayNumber === 2 ? options.dayNumber : null;
+  const slotsPerDay = Math.max(3, Math.min(6, Number(options?.slotsPerDay || 5)));
+
+  let trendText = (options?.trendContextSummary || '').trim();
+  const sources: TrendSourceLink[] = [...(options?.sources || [])];
+
+  if (!trendText) {
+    try {
+      const channelsCtx = ecosystem.channels
+        .map((c) => `${String(c.slug)} (${String(c.name)} — ${String(c.category)})`)
+        .join('\n');
+      const trendQueryFocus = options?.adminFeedback
+        ? `${options?.focusArea || 'Zambia'} — ${options.adminFeedback}`
+        : options?.focusArea || 'all';
+      const trendOut = await searchZambiaSocialTrendsWithGemini({
+        focusArea: trendQueryFocus,
+        channelsContext: channelsCtx,
+      });
+      trendText =
+        `${trendOut.summary}\n` +
+        trendOut.trends
+          .map(
+            (t) =>
+              `- [${t.platformOrSource}] ${t.topicTitle} -> recommended channel: ${t.recommendedChannelSlug}: ${t.suggested30MinAngle}`
+          )
+          .join('\n');
+      for (const s of trendOut.sources) {
+        if (!sources.some((x) => x.uri === s.uri)) sources.push(s);
+      }
+    } catch {
+      trendText = 'Fresh Zambian daily conversations: mobile payments, Copperbelt youth music, agribusiness tips, and FAZ football.';
+    }
+  }
+
+  const activeChannels = ecosystem.channels.filter(
+    (c) => Number(c.is_active) === 1 && String(c.slug) !== 'zoin-main-news'
+  );
+  const channelMenu = activeChannels
+    .map(
+      (c) =>
+        `- slug="${String(c.slug)}" | name="${String(c.name)}" | category="${String(c.category)}" | format="${String(
+          c.format
+        )}" | mode="${String(c.interaction_mode || 'ai_dual')}" | language="${String(c.language_focus || 'English')}"`
+    )
+    .join('\n');
+
+  const presenterMenu = RADIO_PRESENTERS.map(
+    (p) => `- name="${p.name}" | voice="${p.voice}" | role="${p.tagline}" | style="${p.style}"`
+  ).join('\n');
+
+  const musicMenu = ecosystem.musicPoolTracks
+    .slice(0, 60)
+    .map(
+      (t) =>
+        `- trackId=${Number(t.id)} | title="${String(t.title)}" | artist="${String(
+          t.artist_name
+        )}" | genre="${String(t.genre)}" | bpm=${Number(t.bpm || 108)}`
+    )
+    .join('\n');
+
+  const advertsMenu = ecosystem.activeAdverts
+    .filter((a) => Number(a.is_active) === 1)
+    .map(
+      (a) =>
+        `- advertId=${Number(a.id)} | brand="${String(a.brand_name)}" | title="${String(
+          a.title
+        )}" | targets=${String(a.target_channel_slugs_json || '[]')}`
+    )
+    .join('\n');
+
+  const daysInstruction =
+    targetDay === 1
+      ? `Schedule EXACTLY ${slotsPerDay} flagship shows ONLY for Day 1 (${day1Date}, Today CAT) with dayNumber=1.`
+      : targetDay === 2
+      ? `Schedule EXACTLY ${slotsPerDay} flagship shows ONLY for Day 2 (${day2Date}, Tomorrow CAT) with dayNumber=2.`
+      : `Schedule EXACTLY ${slotsPerDay} flagship shows for Day 1 (${day1Date}) AND ${slotsPerDay} distinct follow-up shows for Day 2 (${day2Date}) (${
+          slotsPerDay * 2
+        } total shows).`;
+
+  const prompt = `You are the Autonomous Chief Broadcast Program Director for Zoin Radio Zambia.
+Build a complete advance broadcast schedule from online Zambian trends and the admin's uploaded Music Pool so the admin only needs to visually review and approve each show (or tell you to redo it).
+
+${daysInstruction}
+Use prime Zambian CAT windows (07:00–07:30 CAT, 10:00–10:30 CAT, 13:00–13:30 CAT, 17:00–17:30 CAT, 20:00–20:30 CAT).
+${options?.adminFeedback ? `\nIMPORTANT ADMIN REDO FEEDBACK TO FOLLOW:\n"${options.adminFeedback}"\n` : ''}
+
+Live Online Zambian Trend Research:
+${trendText}
+
+Active Radio Channels (pick channelSlug strictly from here):
+${channelMenu || '- slug="zoin-music" | name="Zoin Live Music Mix"'}
+
+Official Presenter Roster (assign presenterName strictly from these names; cohostName optional):
+${presenterMenu}
+
+Admin-Uploaded Music Pool Catalog (CRITICAL: pick 4 to 5 trackIds STRICTLY from this list for Music Shows and 3 to 4 matching tracks for talk shows):
+${musicMenu || '(empty catalog — return [])'}
+
+Active Adverts Inventory (pick 1-2 matching advertIds where appropriate):
+${advertsMenu || '(none active)'}
+
+Rules:
+- Each day MUST include dedicated **Music Show(s)** on \`zoin-music\` or any other \`music_mix\` channel pulling top tracks directly from the Music Pool, AND **>= 30-minute discussion shows** (30 to 45 minutes — NEVER less than 30 minutes) across \`podcast_talk\` channels grounded in the online research above.
+- Mix live **Adverts** from Active Adverts Inventory directly into talk & music shows (assign 1-2 matching \`advertIds\` per show and include an explicit mid-show Advert Spot break cue inside the timed segments).
+- Rotate channels, presenters, and music tracks thoughtfully across Day 1 and Day 2 so no two consecutive shows sound identical.
+- Include 4 timed segments totaling AT LEAST 30 minutes per show (minimum 30m) so every talk/music show runs as a complete broadcast.
+- Explain clearly in musicRationale why the selected musicPool trackIds fit the show.
+
+Return strict JSON: { shows: [...] }.`;
+
+  const resp = await generateContentWithModelFallback(
+    ai,
+    (model) => ({
+      model,
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            shows: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  dayNumber: { type: Type.INTEGER },
+                  slotIndex: { type: Type.INTEGER },
+                  timeWindow: { type: Type.STRING },
+                  channelSlug: { type: Type.STRING },
+                  showTitle: { type: Type.STRING },
+                  topicSummary: { type: Type.STRING },
+                  presenterName: { type: Type.STRING },
+                  cohostName: { type: Type.STRING, nullable: true },
+                  interactionMode: { type: Type.STRING },
+                  musicTrackIds: { type: Type.ARRAY, items: { type: Type.INTEGER } },
+                  musicGenreFocus: { type: Type.STRING },
+                  musicRationale: { type: Type.STRING },
+                  advertIds: { type: Type.ARRAY, items: { type: Type.INTEGER } },
+                  trendSourceNote: { type: Type.STRING },
+                  segments: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        window: { type: Type.STRING },
+                        title: { type: Type.STRING },
+                        durationMinutes: { type: Type.INTEGER },
+                        talkingPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+                        presenterCue: { type: Type.STRING },
+                      },
+                      required: ['window', 'title', 'durationMinutes', 'talkingPoints', 'presenterCue'],
+                    },
+                  },
+                },
+                required: [
+                  'dayNumber',
+                  'slotIndex',
+                  'timeWindow',
+                  'channelSlug',
+                  'showTitle',
+                  'topicSummary',
+                  'presenterName',
+                  'musicTrackIds',
+                  'musicGenreFocus',
+                  'musicRationale',
+                ],
+              },
+            },
+          },
+          required: ['shows'],
+        },
+      },
+    }),
+    ['gemini-4-hydrogen', 'gemini-4-neon'],
+    { timeoutMs: 42_000, cooldownMs: 60_000 }
+  );
+
+  const parsed = JSON.parse((resp.text || '{}').trim()) as {
+    shows?: Array<Record<string, unknown>>;
+  };
+
+  const validAdvertIdSet = new Set(ecosystem.activeAdverts.map((a) => Number(a.id)));
+  const rawShows = Array.isArray(parsed.shows) ? parsed.shows : [];
+  const defaultWindows = ['07:00–07:30 CAT', '10:00–10:30 CAT', '13:00–13:30 CAT', '17:00–17:30 CAT', '20:00–20:30 CAT', '22:00–22:30 CAT'];
+
+  const touchedSlotIds: number[] = [];
+
+  for (let i = 0; i < rawShows.length; i += 1) {
+    const s = rawShows[i];
+    const dayNumber: 1 | 2 = Number(s.dayNumber) === 2 ? 2 : 1;
+    const scheduleDate = dayNumber === 2 ? day2Date : day1Date;
+    const slotIndex = Math.max(1, Math.min(8, Number(s.slotIndex || (i % slotsPerDay) + 1)));
+    const timeWindow = String(s.timeWindow || defaultWindows[(slotIndex - 1) % defaultWindows.length]).trim();
+
+    const chSlug = String(s.channelSlug || '').trim().toLowerCase();
+    const channelRow =
+      activeChannels.find((c) => String(c.slug).toLowerCase() === chSlug) ||
+      activeChannels[i % Math.max(1, activeChannels.length)];
+    if (!channelRow) continue;
+
+    const channelId = Number(channelRow.id);
+    const presenter = resolvePresenterPersonaByName(s.presenterName ? String(s.presenterName) : null, i);
+    const mode: 'ai_dual' | 'ai_live_interview' =
+      s.interactionMode === 'ai_live_interview' || String(channelRow.interaction_mode) === 'ai_live_interview'
+        ? 'ai_live_interview'
+        : 'ai_dual';
+
+    let cohost: PresenterPersona | null = null;
+    if (mode === 'ai_dual') {
+      const requestedCohost = s.cohostName ? String(s.cohostName).trim() : '';
+      const cand = resolvePresenterPersonaByName(requestedCohost || null, i + 1);
+      cohost = cand.name === presenter.name ? RADIO_PRESENTERS[(RADIO_PRESENTERS.indexOf(presenter) + 1) % RADIO_PRESENTERS.length] : cand;
+    }
+
+    const genreFocus = String(s.musicGenreFocus || 'Zed Afro-Pop').trim();
+    const trackIds = selectMusicTracksFromPool(
+      ecosystem.musicPoolTracks,
+      Array.isArray(s.musicTrackIds) ? s.musicTrackIds : [],
+      genreFocus,
+      i * 3,
+      4
+    );
+
+    const advertIds = (Array.isArray(s.advertIds) ? s.advertIds : [])
+      .map(Number)
+      .filter((id) => validAdvertIdSet.has(id))
+      .slice(0, 3);
+    if (advertIds.length === 0 && ecosystem.activeAdverts.length > 0) {
+      advertIds.push(Number(ecosystem.activeAdverts[i % ecosystem.activeAdverts.length].id));
+    }
+
+    const showTitle = String(s.showTitle || `${String(channelRow.name)} Trending 30m`).trim();
+    const topicSummary = String(s.topicSummary || showTitle).trim();
+
+    const rawSegs = Array.isArray(s.segments) ? (s.segments as Array<Record<string, unknown>>) : [];
+    const segments: TopicSegmentBlock[] =
+      rawSegs.length > 0
+        ? rawSegs.slice(0, 4).map((seg, idx) => ({
+            window: String(seg.window || ['00:00–06:00', '06:00–16:00', '16:00–24:00', '24:00–30:00'][idx % 4]),
+            title: String(seg.title || `Segment ${idx + 1}`),
+            durationMinutes: Math.max(5, Math.min(18, Number(seg.durationMinutes || [6, 10, 8, 6][idx % 4]))),
+            talkingPoints: Array.isArray(seg.talkingPoints)
+              ? seg.talkingPoints.map(String).filter(Boolean)
+              : [topicSummary.slice(0, 140)],
+            presenterCue: String(seg.presenterCue || `${presenter.name} drives conversation naturally.`),
+          }))
+        : [
+            {
+              window: '00:00–06:00',
+              title: 'Viral Open & Song Intro',
+              durationMinutes: 6,
+              talkingPoints: [topicSummary],
+              presenterCue: `${presenter.name} welcomes listeners on Day ${dayNumber}.`,
+            },
+            {
+              window: '06:00–16:00',
+              title: 'Main Trend Breakdown',
+              durationMinutes: 10,
+              talkingPoints: [String(s.trendSourceNote || 'Local Zambian perspectives')],
+              presenterCue: `${presenter.name}${cohost ? ` & ${cohost.name}` : ''} unpack local angles.`,
+            },
+            {
+              window: '16:00–24:00',
+              title: 'Listener Voices, Music & Advert Spot',
+              durationMinutes: 8,
+              talkingPoints: ['Live shoutouts, social replies & mid-show sponsor advert break'],
+              presenterCue: `Cue ${genreFocus} rotation and play scheduled sponsor advert break cleanly.`,
+            },
+            {
+              window: '24:00–30:00',
+              title: 'Takeaways & Closing Spot',
+              durationMinutes: 6,
+              talkingPoints: ['Actionable wrap-up, promo code reminder & next show teaser'],
+              presenterCue: 'Deliver advert tie-in and sign off cleanly.',
+            },
+          ];
+
+    const segSum = segments.reduce((sum, seg) => sum + Number(seg.durationMinutes || 0), 0);
+    if (segSum < 30 && segments.length > 0) {
+      segments[segments.length - 1].durationMinutes += 30 - segSum;
+    }
+    const showDurationMinutes = Math.max(
+      30,
+      segments.reduce((sum, seg) => sum + Number(seg.durationMinutes || 0), 0)
+    );
+
+    const scriptGuidance = [
+      `=== ${showDurationMinutes}-MINUTE SHOW (${scheduleDate} · ${timeWindow}) ===`,
+      `Host: ${presenter.name} (${presenter.voice})${cohost ? ` & ${cohost.name} (${cohost.voice})` : ''}`,
+      `Music Mix (${genreFocus}): Track IDs [${trackIds.join(', ')}] — ${String(s.musicRationale || '')}`,
+      advertIds.length > 0 ? `Embedded Advert IDs: [${advertIds.join(', ')}]` : '',
+      ...segments.map(
+        (seg) => `[${seg.window} · ${seg.durationMinutes}m] ${seg.title}: ${seg.talkingPoints.join(' | ')} (Cue: ${seg.presenterCue})`
+      ),
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const topicId = insert30MinChannelTopic(db, {
+      channelId,
+      title: showTitle,
+      topicBrief: topicSummary,
+      scriptGuidance,
+      segments,
+      trendSources: sources.slice(0, 4),
+      hourSlot: `Day ${dayNumber} · ${timeWindow}`,
+      interactionMode: mode,
+      coverImageUrl: channelRow.cover_image_url ? String(channelRow.cover_image_url) : null,
+      createdBy: adminId,
+      durationMinutes: showDurationMinutes,
+      presenterName: presenter.name,
+      presenterVoice: presenter.voice,
+      cohostName: cohost?.name || null,
+      cohostVoice: cohost?.voice || null,
+      scheduledDate: scheduleDate,
+      scheduledDayIndex: dayNumber,
+      musicTrackIds: trackIds,
+    });
+
+    const slotId = upsertTwoDayProgramSlot(db, {
+      dayNumber,
+      scheduleDate,
+      slotIndex,
+      timeWindow,
+      channelId,
+      topicId,
+      showTitle,
+      topicSummary,
+      durationMinutes: showDurationMinutes,
+      presenterName: presenter.name,
+      presenterVoice: presenter.voice,
+      cohostName: cohost?.name || null,
+      cohostVoice: cohost?.voice || null,
+      interactionMode: mode,
+      musicTrackIds: trackIds,
+      musicGenreFocus: genreFocus,
+      musicRationale: String(s.musicRationale || `${genreFocus} cuts chosen to energize ${timeWindow}`),
+      advertIds,
+      trendSourceNote: s.trendSourceNote ? String(s.trendSourceNote) : null,
+      adminStatus: 'pending_review',
+      createdBy: adminId,
+    });
+
+    if (slotId > 0) touchedSlotIds.push(slotId);
+  }
+
+  writeAuditLog(db, adminId, 'admin_ai', 'AI_GENERATE_2DAY_SCHEDULE', 'ai_2day_program_schedule', `${day1Date}_${day2Date}`, {
+    slotsCreated: touchedSlotIds.length,
+    day1Date,
+    day2Date,
+  });
+
+  const fullSchedule = listTwoDayProgramSchedule(db);
+  const createdSlots = fullSchedule.slots.filter((sl) => touchedSlotIds.includes(sl.id));
+
+  return {
+    day1Date: fullSchedule.day1Date,
+    day2Date: fullSchedule.day2Date,
+    createdSlots: createdSlots.length > 0 ? createdSlots : fullSchedule.slots,
+    summary: fullSchedule.summary,
+    sources: sources.slice(0, 8),
+  };
+}
+
+export async function regenerateSingleTwoDaySlotWithGemini(
+  db: DatabaseSync,
+  adminId: number,
+  slotId: number,
+  adminFeedback?: string
+): Promise<{
+  slot: HydratedTwoDaySlot;
+  schedule: ReturnType<typeof listTwoDayProgramSchedule>;
+  sources: TrendSourceLink[];
+}> {
+  const ai = getAiClient();
+  const existingRow = db
+    .prepare(
+      `SELECT s.*, c.slug AS channel_slug, c.name AS channel_name, c.category AS channel_category,
+              c.format AS channel_format, c.interaction_mode AS channel_mode,
+              c.language_focus AS channel_language, c.cover_image_url AS channel_cover_url,
+              c.sponsor_name AS channel_sponsor_name
+       FROM ai_2day_program_schedule s
+       JOIN radio_channels c ON c.id = s.channel_id
+       WHERE s.id = ?`
+    )
+    .get(slotId) as Record<string, unknown> | undefined;
+
+  if (!existingRow) {
+    throw new Error(`Scheduled show slot #${slotId} not found`);
+  }
+
+  const ecosystem = buildRadioEcosystemSnapshot(db);
+  const channelSlug = String(existingRow.channel_slug);
+  const channelName = String(existingRow.channel_name);
+  const channelCategory = String(existingRow.channel_category);
+  const isMusicChannel = String(existingRow.channel_format) === 'music_mix' || channelSlug === 'zoin-music';
+  const dayNumber: 1 | 2 = Number(existingRow.day_number) === 2 ? 2 : 1;
+  const scheduleDate = String(existingRow.schedule_date || getLusakaCatDateYmd(dayNumber - 1));
+  const timeWindow = String(existingRow.time_window || '10:00–10:30 CAT');
+
+  const feedbackText = (adminFeedback || '').trim();
+  const sources: TrendSourceLink[] = [];
+  let trendResearchSummary = '';
+
+  try {
+    const focus = feedbackText
+      ? `${channelCategory} ${feedbackText}`
+      : isMusicChannel
+      ? 'Zambian music, Copperbelt Lusaka artists, viral TikTok Zambia songs'
+      : `${channelCategory} Zambia news & social media trends`;
+    const trendOut = await searchZambiaSocialTrendsWithGemini({
+      focusArea: focus,
+      channelsContext: `${channelSlug} (${channelName} — ${channelCategory})`,
+    });
+    trendResearchSummary =
+      `${trendOut.summary}\n` +
+      trendOut.trends.map((t) => `- [${t.platformOrSource}] ${t.topicTitle}: ${t.suggested30MinAngle}`).join('\n');
+    sources.push(...trendOut.sources);
+  } catch {
+    trendResearchSummary = feedbackText || `Fresh Zambian ${channelCategory} angle for ${channelName}.`;
+  }
+
+  let previousTrackIds: number[] = [];
+  try {
+    previousTrackIds = JSON.parse(String(existingRow.music_track_ids_json || '[]')) as number[];
+  } catch {}
+
+  const musicMenu = ecosystem.musicPoolTracks
+    .slice(0, 60)
+    .map(
+      (t) =>
+        `- trackId=${Number(t.id)} | title="${String(t.title)}" | artist="${String(
+          t.artist_name
+        )}" | genre="${String(t.genre)}" | bpm=${Number(t.bpm || 108)}`
+    )
+    .join('\n');
+
+  const presenterMenu = RADIO_PRESENTERS.map(
+    (p) => `- name="${p.name}" | voice="${p.voice}" | role="${p.tagline}"`
+  ).join('\n');
+
+  const prompt = `You are regenerating ONE scheduled 30-minute radio show for Zoin Radio Zambia because the admin requested a redo.
+
+Previous Show (DO NOT simply repeat it — replace it with a genuinely fresh show):
+- Channel: ${channelName} (@${channelSlug} · ${isMusicChannel ? 'MUSIC MIX SHOW' : '30-MIN TALK & DISCUSSION SHOW'})
+- Date & Window: Day ${dayNumber} (${scheduleDate}) · ${timeWindow}
+- Previous Title: "${String(existingRow.show_title)}"
+- Previous Presenter: ${String(existingRow.presenter_name)}
+- Previous Track IDs: [${previousTrackIds.join(', ')}]
+
+Admin Redo Instruction:
+"${feedbackText || 'Create a completely fresh, more engaging show angle from current online Zambian data and pick a fresh track rotation from the Music Pool.'}"
+
+Live Online Zambian Research:
+${trendResearchSummary}
+
+Presenter Roster (pick strictly from here):
+${presenterMenu}
+
+Admin-Uploaded Music Pool Catalog (pick ${isMusicChannel ? '4 to 6' : '3 to 4'} trackIds strictly from here):
+${musicMenu || '(empty catalog — return [])'}
+
+Return strict JSON for this single refreshed 30-minute show: { showTitle, topicSummary, presenterName, cohostName, musicTrackIds, musicGenreFocus, musicRationale, trendSourceNote, segments (4 blocks totaling 30 mins) }.`;
+
+  const resp = await generateContentWithModelFallback(
+    ai,
+    (model) => ({
+      model,
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            showTitle: { type: Type.STRING },
+            topicSummary: { type: Type.STRING },
+            presenterName: { type: Type.STRING },
+            cohostName: { type: Type.STRING, nullable: true },
+            musicTrackIds: { type: Type.ARRAY, items: { type: Type.INTEGER } },
+            musicGenreFocus: { type: Type.STRING },
+            musicRationale: { type: Type.STRING },
+            trendSourceNote: { type: Type.STRING },
+            segments: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  window: { type: Type.STRING },
+                  title: { type: Type.STRING },
+                  durationMinutes: { type: Type.INTEGER },
+                  talkingPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  presenterCue: { type: Type.STRING },
+                },
+                required: ['window', 'title', 'durationMinutes', 'talkingPoints', 'presenterCue'],
+              },
+            },
+          },
+          required: [
+            'showTitle',
+            'topicSummary',
+            'presenterName',
+            'musicTrackIds',
+            'musicGenreFocus',
+            'musicRationale',
+            'segments',
+          ],
+        },
+      },
+    }),
+    ['gemini-4-hydrogen', 'gemini-4-neon'],
+    { timeoutMs: 28_000, cooldownMs: 60_000 }
+  );
+
+  const parsed = JSON.parse((resp.text || '{}').trim()) as Record<string, unknown>;
+  const presenter = resolvePresenterPersonaByName(
+    parsed.presenterName ? String(parsed.presenterName) : null,
+    slotId + 1
+  );
+  const mode: 'ai_dual' | 'ai_live_interview' =
+    String(existingRow.channel_mode || existingRow.interaction_mode) === 'ai_live_interview'
+      ? 'ai_live_interview'
+      : 'ai_dual';
+
+  let cohost: PresenterPersona | null = null;
+  if (mode === 'ai_dual') {
+    const requestedCohost = parsed.cohostName ? String(parsed.cohostName).trim() : '';
+    const cand = resolvePresenterPersonaByName(requestedCohost || null, slotId + 2);
+    cohost =
+      cand.name === presenter.name
+        ? RADIO_PRESENTERS[(RADIO_PRESENTERS.indexOf(presenter) + 1) % RADIO_PRESENTERS.length]
+        : cand;
+  }
+
+  const genreFocus = String(parsed.musicGenreFocus || existingRow.music_genre_focus || 'Zed Afro-Pop').trim();
+  const trackIds = selectMusicTracksFromPool(
+    ecosystem.musicPoolTracks,
+    Array.isArray(parsed.musicTrackIds) ? parsed.musicTrackIds : [],
+    genreFocus,
+    slotId + 3,
+    isMusicChannel ? 5 : 4
+  );
+
+  const showTitle = String(parsed.showTitle || `${channelName} Refreshed 30m`).trim();
+  const topicSummary = String(parsed.topicSummary || showTitle).trim();
+  const rawSegs = Array.isArray(parsed.segments) ? (parsed.segments as Array<Record<string, unknown>>) : [];
+  const segments: TopicSegmentBlock[] =
+    rawSegs.length > 0
+      ? rawSegs.slice(0, 4).map((seg, idx) => ({
+          window: String(seg.window || ['00:00–06:00', '06:00–16:00', '16:00–24:00', '24:00–30:00'][idx % 4]),
+          title: String(seg.title || `Segment ${idx + 1}`),
+          durationMinutes: Math.max(4, Math.min(14, Number(seg.durationMinutes || [6, 10, 8, 6][idx % 4]))),
+          talkingPoints: Array.isArray(seg.talkingPoints)
+            ? seg.talkingPoints.map(String).filter(Boolean)
+            : [topicSummary.slice(0, 140)],
+          presenterCue: String(seg.presenterCue || `${presenter.name} leads with energy.`),
+        }))
+      : [
+          { window: '00:00–06:00', title: 'Fresh Opening & Hook', durationMinutes: 6, talkingPoints: [topicSummary], presenterCue: `${presenter.name} opens cleanly.` },
+          { window: '06:00–16:00', title: 'Core Discussion', durationMinutes: 10, talkingPoints: [feedbackText || 'Live Zambian context'], presenterCue: 'Share local examples.' },
+          { window: '16:00–24:00', title: 'Music & Listeners', durationMinutes: 8, talkingPoints: ['Track spin & shoutouts'], presenterCue: 'Cue Music Pool track.' },
+          { window: '24:00–30:00', title: 'Wrap & Takeaways', durationMinutes: 6, talkingPoints: ['Key recap'], presenterCue: 'Close cleanly.' },
+        ];
+
+  const segSum = segments.reduce((sum, seg) => sum + Number(seg.durationMinutes || 0), 0);
+  if (segSum < 30 && segments.length > 0) {
+    segments[segments.length - 1].durationMinutes += 30 - segSum;
+  }
+  const slotDurationMinutes = Math.max(
+    30,
+    segments.reduce((sum, seg) => sum + Number(seg.durationMinutes || 0), 0)
+  );
+
+  const scriptGuidance = [
+    `=== REFRESHED ${slotDurationMinutes}-MINUTE SHOW (${scheduleDate} · ${timeWindow}) ===`,
+    feedbackText ? `Admin Redo Guidance: ${feedbackText}` : '',
+    `Host: ${presenter.name} (${presenter.voice})${cohost ? ` & ${cohost.name} (${cohost.voice})` : ''}`,
+    `Music Pool [${trackIds.join(', ')}] (${genreFocus})`,
+    ...segments.map((seg) => `[${seg.window} · ${seg.durationMinutes}m] ${seg.title}: ${seg.talkingPoints.join(' | ')}`),
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const newTopicId = insert30MinChannelTopic(db, {
+    channelId: Number(existingRow.channel_id),
+    title: showTitle,
+    topicBrief: topicSummary,
+    scriptGuidance,
+    segments,
+    trendSources: sources.slice(0, 4),
+    hourSlot: `Day ${dayNumber} · ${timeWindow}`,
+    interactionMode: mode,
+    coverImageUrl: existingRow.channel_cover_url ? String(existingRow.channel_cover_url) : null,
+    createdBy: adminId,
+    durationMinutes: slotDurationMinutes,
+    presenterName: presenter.name,
+    presenterVoice: presenter.voice,
+    cohostName: cohost?.name || null,
+    cohostVoice: cohost?.voice || null,
+    scheduledDate: scheduleDate,
+    scheduledDayIndex: dayNumber,
+    musicTrackIds: trackIds,
+  });
+
+  let existingAdvertIds: number[] = [];
+  try {
+    existingAdvertIds = JSON.parse(String(existingRow.advert_ids_json || '[]')) as number[];
+  } catch {}
+  if (existingAdvertIds.length === 0 && ecosystem.activeAdverts.length > 0) {
+    existingAdvertIds = [Number(ecosystem.activeAdverts[slotId % ecosystem.activeAdverts.length].id)];
+  }
+
+  db.prepare(
+    `UPDATE ai_2day_program_schedule
+     SET topic_id = ?, show_title = ?, topic_summary = ?, duration_minutes = ?, presenter_name = ?, presenter_voice = ?,
+         cohost_name = ?, cohost_voice = ?, music_track_ids_json = ?, music_genre_focus = ?,
+         music_rationale = ?, advert_ids_json = ?, trend_source_note = ?,
+         admin_status = 'pending_review', admin_note = NULL, updated_at = datetime('now')
+     WHERE id = ?`
+  ).run(
+    newTopicId,
+    showTitle,
+    topicSummary,
+    slotDurationMinutes,
+    presenter.name,
+    presenter.voice,
+    cohost?.name || null,
+    cohost?.voice || null,
+    JSON.stringify(trackIds),
+    genreFocus,
+    String(parsed.musicRationale || `Refreshed ${genreFocus} rotation from Music Pool.`),
+    JSON.stringify(existingAdvertIds),
+    parsed.trendSourceNote ? String(parsed.trendSourceNote) : feedbackText || null,
+    slotId
+  );
+
+  writeAuditLog(db, adminId, 'admin_ai', 'AI_REDO_2DAY_SLOT', 'ai_2day_program_schedule', slotId, {
+    showTitle,
+    presenterName: presenter.name,
+    trackIds,
+    adminFeedback: feedbackText || null,
+  });
+  checkpointDb(db);
+
+  const schedule = listTwoDayProgramSchedule(db);
+  const slot = schedule.slots.find((sl) => sl.id === slotId) || schedule.slots[0];
+  return {
+    slot,
+    schedule,
+    sources: sources.slice(0, 6),
+  };
+}
+
 const adminTools: FunctionDeclaration[] = [
   {
     name: 'get_platform_summary',
@@ -3517,11 +4936,199 @@ const adminTools: FunctionDeclaration[] = [
       required: ['action'],
     },
   },
+  // ==================== FULL AUTONOMOUS RADIO & ADVERTS MANAGER TOOLS ====================
+  {
+    name: 'list_radio_ecosystem',
+    description:
+      'Inspect the complete Zoin Radio ecosystem: all radio channels, active topics (including 30-min topic counts), episode counts, top music genres in catalog, active campaigns, published radio adverts, and how many images are available in the Adverts Image Pool.',
+    parameters: { type: Type.OBJECT, properties: {} },
+  },
+  {
+    name: 'search_zambia_social_trends',
+    description:
+      'Search online via Google Search & live Zambian news/web feeds for what is actively trending right now across Zambia social media (TikTok, Facebook, X) and search, returning structured trends mapped to existing or suggested new radio channels plus source URLs.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        focusArea: {
+          type: Type.STRING,
+          description: 'Optional focus area e.g. "all", "TikTok & Facebook Zambia", "Lusaka youth & music", "Agribusiness & Kwacha", "Sports & FAZ Super League"',
+        },
+      },
+    },
+  },
+  {
+    name: 'auto_manage_channel',
+    description:
+      'Autonomously create a new radio channel (either a curated "music_mix" channel built around genres/tracks in the Music Pool OR a "podcast_talk" channel for a major trending Zambian topic gap) OR update/activate/deactivate/refresh an existing channel (description, format, hosts, languageFocus, sponsorName, topicPrompt, interactionMode).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: { type: Type.STRING, description: '"create" or "update"' },
+        channelSlug: { type: Type.STRING, description: 'Existing or desired URL slug (e.g. zed-afropop-mix, finance, sports-arena)' },
+        name: { type: Type.STRING, description: 'Channel display name (required on create)' },
+        category: { type: Type.STRING, description: 'Category label (required on create)' },
+        format: { type: Type.STRING, description: '"music_mix" (music rotation channel) or "podcast_talk" (30+ min discussion channel)' },
+        description: { type: Type.STRING },
+        topicPrompt: { type: Type.STRING },
+        hostOneName: { type: Type.STRING },
+        hostTwoName: { type: Type.STRING },
+        interactionMode: { type: Type.STRING, description: '"ai_dual" or "ai_live_interview"' },
+        languageFocus: { type: Type.STRING },
+        sponsorName: { type: Type.STRING },
+        accentColor: { type: Type.STRING },
+        isActive: { type: Type.BOOLEAN },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'create_30min_channel_topic',
+    description:
+      'Create and schedule a rich, full 30-minute radio broadcast topic package (4 timed blocks totaling 30m + script guidance) on a radio channel with an assigned presenter from the roster and scheduled music tracks drawn from the music pool.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        channelSlug: { type: Type.STRING, description: 'Target radio channel slug' },
+        topicTitle: { type: Type.STRING, description: 'Topic title (e.g. from trending Zambia social media)' },
+        trendContext: { type: Type.STRING, description: 'Background context, viral hooks, and key Zambian facts to build the 30-minute show around' },
+        hourSlot: { type: Type.STRING, description: 'Optional CAT schedule label e.g. "18:00–18:30 CAT"' },
+        dayNumber: { type: Type.INTEGER, description: 'Optional 1 (Today CAT) or 2 (Tomorrow CAT), default 1' },
+        presenterName: { type: Type.STRING, description: 'Presenter name from roster (DJ Mwape, Chipo Bwalya, Bungu Mutale, Tasha Phiri, Musonda Tembo)' },
+        cohostName: { type: Type.STRING, description: 'Optional co-host name from presenter roster' },
+        musicTrackIds: {
+          type: Type.ARRAY,
+          items: { type: Type.INTEGER },
+          description: 'Approved music track IDs from musicPoolTracks to spin around this show',
+        },
+        musicGenreFocus: { type: Type.STRING, description: 'Preferred Zambian music genre vibe for this show' },
+        interactionMode: { type: Type.STRING, description: '"ai_dual" or "ai_live_interview"' },
+        sourceUrls: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Verified web source URLs backing this trending topic',
+        },
+      },
+      required: ['channelSlug', 'topicTitle', 'trendContext'],
+    },
+  },
+  {
+    name: 'schedule_2day_shows_with_music_and_presenters',
+    description:
+      'Generate and publish a full 2-DAY advance broadcast schedule (Day 1 Today CAT + Day 2 Tomorrow CAT, or a specific dayNumber=1|2) including Music Shows on zoin-music pulling from the uploaded Music Pool and 30-min discussion shows on other channels grounded in online data — staged for Admin visual review and approval.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        focusArea: {
+          type: Type.STRING,
+          description: 'Optional Zambian trend focus e.g. "all", "TikTok & Facebook Zambia Viral", "Zed Music & Campus"',
+        },
+        slotsPerDay: {
+          type: Type.INTEGER,
+          description: 'Number of flagship 30-min shows per day (3..6, default 5)',
+        },
+        dayNumber: {
+          type: Type.INTEGER,
+          description: 'Optional 1 (Today only) or 2 (Tomorrow only); omit to generate both days',
+        },
+        adminFeedback: {
+          type: Type.STRING,
+          description: 'Optional admin instruction for redoing/adjusting the schedule',
+        },
+        trendContextSummary: {
+          type: Type.STRING,
+          description: 'Optional summary of Zambia social/search trends discovered earlier in this turn',
+        },
+      },
+    },
+  },
+  {
+    name: 'redo_2day_show_slot',
+    description:
+      'Regenerate one specific scheduled 2-day show slot by searching fresh online Zambian data and picking a fresh track rotation from the Music Pool based on admin redo instructions.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        slotId: { type: Type.INTEGER, description: 'ID of the 2-day schedule slot to redo' },
+        adminFeedback: { type: Type.STRING, description: 'What the admin wants changed or redone on this show' },
+      },
+      required: ['slotId'],
+    },
+  },
+  {
+    name: 'list_advert_image_pool',
+    description:
+      'List all images uploaded by the admin into the Adverts Image Pool (status available, used, or all) so you can inspect them and pull available images to auto-create targeted radio adverts.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        status: { type: Type.STRING, description: '"available" (default) | "used" | "all"' },
+      },
+    },
+  },
+  {
+    name: 'auto_create_adverts_from_pool',
+    description:
+      'Pull uploaded image(s) from the admin Adverts Image Pool, visually analyze each image with Gemini Vision, decide which radio channels and music genres it will perform BEST on, automatically publish the live radio advert(s), mark pool items as used, and return full placement rationale.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        poolIds: {
+          type: Type.ARRAY,
+          items: { type: Type.INTEGER },
+          description: 'Optional specific pool image IDs to process; omit to automatically pull available images from the pool',
+        },
+        maxCount: {
+          type: Type.INTEGER,
+          description: 'Maximum number of available pool images to process in this run (1..5, default 3)',
+        },
+        synthesizeAudio: {
+          type: Type.BOOLEAN,
+          description: 'Set true to also generate a 30s spoken commercial spot audio for each advert',
+        },
+      },
+    },
+  },
+  {
+    name: 'audit_radio_channels_health',
+    description:
+      'Run an automated channel health & coverage audit across all radio stations, 30-min topics, adverts pool backlog, 2-day schedule readiness, and active adverts to return concrete management findings & gaps to fix.',
+    parameters: { type: Type.OBJECT, properties: {} },
+  },
 ];
 
 export interface AdminAssistantHistoryTurn {
   role: 'admin' | 'ai';
   text: string;
+}
+
+export interface AdminFeedbackSummary {
+  trendsDiscovered: Array<{ topicTitle: string; platformOrSource: string; recommendedChannelSlug?: string }>;
+  channelsManaged: Array<{ slug: string; name: string; action: string; summary: string }>;
+  topicsCreated: Array<{ topicId: number; channelSlug: string; title: string; durationMinutes: number }>;
+  twoDaySchedule: Array<{
+    slotId: number;
+    dayNumber: 1 | 2;
+    scheduleDate: string;
+    timeWindow: string;
+    channelSlug: string;
+    showTitle: string;
+    presenterName: string;
+    cohostName?: string | null;
+    trackCount: number;
+    musicGenreFocus?: string | null;
+  }>;
+  advertsCreated: Array<{
+    advertId: number;
+    poolId?: number;
+    brandName: string;
+    title: string;
+    targetChannelSlugs: string[];
+    matchedGenres: string[];
+    placementRationale: string;
+    imageUrl: string;
+  }>;
+  healthFindings: string[];
 }
 
 export async function runAdminAssistant(
@@ -3532,29 +5139,50 @@ export async function runAdminAssistant(
     history?: AdminAssistantHistoryTurn[];
     synthesizeHour?: (hourIndex: number) => Promise<Record<string, unknown>>;
   }
-): Promise<{ reply: string; actionsExecuted: Array<{ name: string; args: Record<string, unknown>; result: unknown }> }> {
+): Promise<{
+  reply: string;
+  actionsExecuted: Array<{ name: string; args: Record<string, unknown>; result: unknown }>;
+  sources: TrendSourceLink[];
+  feedbackSummary: AdminFeedbackSummary;
+}> {
   const ai = getAiClient();
   const actionsExecuted: Array<{ name: string; args: Record<string, unknown>; result: unknown }> = [];
+  const collectedSources: TrendSourceLink[] = [];
+  const seenSourceUris = new Set<string>();
+  const addFeedbackSource = (title: string, uri: string) => {
+    const clean = (uri || '').trim();
+    if (!clean || seenSourceUris.has(clean)) return;
+    seenSourceUris.add(clean);
+    collectedSources.push({ title: (title || clean).trim(), uri: clean });
+  };
 
-  const systemInstruction = `You are the Zoin Radio & Platform AI Operations Director. You have full authority through your whitelisted tools to run BOTH broadcast programming and platform operations:
+  const systemInstruction = `You are the **Zoin Full Autonomous AI Radio & Adverts Manager**. You autonomously manage radio programming, trending Zambian content creation, Adverts Image Pool placement, channel lifecycle, 24h broadcast scripts, and platform operations — always reporting clear, structured Admin Feedback.
 
-1. **24-Hour Word-for-Word TTS Broadcast Script Packs (00:00–24:00 CAT across all 10 official channels)**:
-   - Inspect all 24 hours, channels, 60-minute clock segments (:00–:14, Ad Pod A :14–:15, :15–:29, Ad Pod B :29–:30, :30–:44, Ad Pod C :44–:45, :45–:59), verified bulletins, and dynamic tokens ({{usd_zmw_rate}}, {{inflation_rate}}, {{mpr_rate}}, {{mtn_ussd_code}}, etc.) via \`get_24h_broadcast_overview\` and \`get_broadcast_hour_script\`.
-   - Edit individual hours word-for-word via \`update_24h_broadcast_hour\`.
-   - Generate complete multi-hour or full 24-hour scripts grounded in live Zambian web research via \`generate_24h_broadcast_pack\`.
-   - Import structured schema_version 2.1.0 JSON broadcast packs pasted by the admin OR switch presets ("dec_2026_v21" verified Dec 10 v2.1.0 pack / "default") via \`import_24h_broadcast_pack\`.
-   - Update live dynamic tokens, verbatim mode, broadcast pack date, 60-min clock, or CAT override via \`update_broadcast_clock_and_tokens\`.
-   - Synthesize multi-speaker Gemini TTS WAV audio immediately via \`synthesize_broadcast_hour_tts\`.
-   - Research and publish verified news bulletins (\`research_and_publish_news\`), create/update commercial 15s/30s/45s ad spot pods (\`create_or_update_ad_spot\`), update channels/topics (\`manage_channel_or_topic\`), and book live studio guests (\`book_live_studio_guest\`).
+Core Autonomous Manager Responsibilities:
+1. **Zambian Social Media & Online Trend Discovery -> Radio Channel Programming**:
+   - Use \`search_zambia_social_trends\` (plus live Google Search grounding) to discover what is actively trending in Zambia across Facebook, TikTok, X, and Zambian news/search.
+   - Inspect current station coverage & music catalog with \`list_radio_ecosystem\` or \`audit_radio_channels_health\`.
+   - Use \`auto_manage_channel\` to create new \`music_mix\` channels (to showcase genres/tracks uploaded to the Music Pool) OR new \`podcast_talk\` channels when a major Zambian trend lacks a home, OR update/refresh existing channels.
+   - Use \`create_30min_channel_topic\` to build complete **>= 30-minute radio show topics** (4 timed segments totaling at least 30 minutes + host script guidance + sponsor advert cue) with an assigned Presenter & Music Pool tracks.
 
-2. **Music Catalog Covers, Adverts & Platform Operations**:
-   - Album Covers Priority Rule: ALWAYS prioritize searching online FIRST for real verified image URLs and pasting them onto \`cover_image_url\` (using \`find_and_set_album_cover\` or \`fill_missing_album_covers\` with \`forceGenerate=false\`), falling back to AI generation only when no verified online URL exists.
-   - Manage campaigns (\`approve_campaign\`, \`settle_campaign\`), marketplace rounds (\`settle_marketplace_round\`), platform settings (\`update_setting\`), and pending moderation queues (\`list_and_process_queues\` for receipts, cash-outs, shoutouts, fraud flags).
+2. **2-Day Advance Show, Music Pool & Presenter Roster Scheduling**:
+   - Use \`schedule_2day_shows_with_music_and_presenters\` to plan a complete **2-DAY advance schedule** (Day 1 = Today CAT, Day 2 = Tomorrow CAT) so the admin has full visibility and review time.
+   - Assign concrete **Music Pool tracks** from approved \`tracks\` (\`musicPoolTracks\`) and **Presenters** from \`RADIO_PRESENTERS\` (DJ Mwape, Chipo Bwalya, Bungu Mutale, Tasha Phiri, Musonda Tembo) to every show.
 
-Execution Guidelines:
-- Act decisively with tools rather than just talking about what could be done.
-- If the admin pastes a schema v2.1.0 JSON pack (or asks to activate/update the Dec 10 v2.1.0 24h script pack), invoke \`import_24h_broadcast_pack\` immediately and pass \`rawPackJson\` if custom JSON was supplied, or \`preset: "dec_2026_v21"\`.
-- Never alter verified factual numbers unless backed by tool output or admin-provided updates. Summarize clearly what tools were executed and key outcomes.`;
+3. **Adverts Image Pool -> Smart Placement Decision -> Auto-Published Radio Adverts**:
+   - Check images uploaded by admin via \`list_advert_image_pool\`.
+   - Use \`auto_create_adverts_from_pool\` to inspect the visual content of available pool images, evaluate all active radio channels and music genres, **decide where each advert will perform best**, automatically publish live radio adverts with claim codes and placement rationale, and mark pool assets as used.
+
+4. **24-Hour Broadcast Director, Album Covers & Platform Ops**:
+   - Manage the 24-hour script pack (\`get_24h_broadcast_overview\`, \`generate_24h_broadcast_pack\`, \`import_24h_broadcast_pack\`, \`update_24h_broadcast_hour\`, \`update_broadcast_clock_and_tokens\`, \`synthesize_broadcast_hour_tts\`, \`research_and_publish_news\`, \`create_or_update_ad_spot\`, \`book_live_studio_guest\`).
+   - Find online album covers FIRST via \`find_and_set_album_cover\` / \`fill_missing_album_covers\`, and run campaigns/queues (\`approve_campaign\`, \`settle_campaign\`, \`settle_marketplace_round\`, \`update_setting\`, \`list_and_process_queues\`).
+
+5. **Executive Admin Feedback**:
+   - Execute actions proactively with your tools, then give the admin crisp, factual, structured feedback covering:
+     - **Trends Found**: what is trending in Zambia & sources
+     - **2-Day Schedule (Presenters & Music Pool)**: which shows are scheduled across Day 1 & Day 2, which presenters host them, and which songs from the music pool will play
+     - **Adverts Pool Placement Decisions**: which pool images were used, which channels/genres you chose, and WHY they will perform well there
+     - **Next Recommendations**: clear next steps for admin review & approval.`;
 
   const priorTurns: Array<Record<string, unknown>> = (options?.history || [])
     .slice(-8)
@@ -3566,16 +5194,46 @@ Execution Guidelines:
 
   const contents: Array<Record<string, unknown>> = [...priorTurns, { role: 'user', parts: [{ text: message }] }];
   let finalReply = 'Completed requested action.';
+  let allowHybridSearchTool = true;
 
-  for (let turn = 0; turn < 8; turn += 1) {
-    const resp = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: contents as never,
-      config: {
-        systemInstruction,
-        tools: [{ functionDeclarations: adminTools }],
-      },
-    });
+  for (let turn = 0; turn < 10; turn += 1) {
+    let resp;
+    try {
+      resp = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: contents as never,
+        config: allowHybridSearchTool
+          ? {
+              systemInstruction,
+              tools: [{ googleSearch: {} }, { functionDeclarations: adminTools }],
+              toolConfig: { includeServerSideToolInvocations: true },
+            }
+          : {
+              systemInstruction,
+              tools: [{ functionDeclarations: adminTools }],
+            },
+      });
+    } catch (err) {
+      if (allowHybridSearchTool) {
+        allowHybridSearchTool = false;
+        resp = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: contents as never,
+          config: {
+            systemInstruction,
+            tools: [{ functionDeclarations: adminTools }],
+          },
+        });
+      } else {
+        throw err;
+      }
+    }
+
+    const groundingChunks = resp.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+    for (const chunk of groundingChunks) {
+      const web = (chunk as { web?: { uri?: string; title?: string } })?.web;
+      if (web?.uri) addFeedbackSource(web.title || web.uri, web.uri);
+    }
 
     const functionCalls = resp.functionCalls;
     if (!functionCalls || functionCalls.length === 0) {
@@ -4256,6 +5914,416 @@ Execution Guidelines:
           } else {
             throw new Error(`Unsupported queue action: ${action}`);
           }
+        } else if (fc.name === 'list_radio_ecosystem') {
+          toolResult = buildRadioEcosystemSnapshot(db);
+        } else if (fc.name === 'search_zambia_social_trends') {
+          const ecosystem = buildRadioEcosystemSnapshot(db);
+          const channelsContext = ecosystem.channels
+            .map((c) => `${String(c.slug)} (${String(c.name)} — ${String(c.category)})`)
+            .join('\n');
+          const trendOut = await searchZambiaSocialTrendsWithGemini({
+            focusArea: args.focusArea ? String(args.focusArea) : undefined,
+            channelsContext,
+          });
+          for (const s of trendOut.sources) addFeedbackSource(s.title, s.uri);
+          toolResult = trendOut;
+        } else if (fc.name === 'auto_manage_channel') {
+          const action = String(args.action || 'update').toLowerCase();
+          if (action === 'create') {
+            const rawName = String(args.name || '').trim();
+            const rawCat = String(args.category || 'Zambian Talk & Trends').trim();
+            if (!rawName) throw new Error('Channel name is required when creating a radio channel');
+            const baseSlug = (args.channelSlug ? String(args.channelSlug) : rawName)
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-+|-+$/g, '');
+            const cleanSlug = baseSlug || `channel-${Date.now().toString(36)}`;
+            const existing = db.prepare('SELECT id, slug, name FROM radio_channels WHERE slug = ?').get(cleanSlug) as
+              | { id: number; slug: string; name: string }
+              | undefined;
+            if (existing) {
+              throw new Error(`Channel slug "${cleanSlug}" already exists as "${existing.name}". Use action="update" instead.`);
+            }
+            const fmt =
+              cleanSlug === 'zoin-music' || String(args.format || '') === 'music_mix'
+                ? 'music_mix'
+                : 'podcast_talk';
+            const mode = args.interactionMode === 'ai_live_interview' ? 'ai_live_interview' : 'ai_dual';
+            const desc = String(args.description || `${rawName} — live Zambian radio discussions & insights.`).trim();
+            const topicPrompt = String(args.topicPrompt || desc).trim();
+            const maxOrder = (db.prepare('SELECT COALESCE(MAX(sort_order), 0) as m FROM radio_channels').get() as { m: number }).m;
+            let coverUrl: string | null = '/src/assets/images/channel_grow_zambia_1796551099717.jpg';
+            try {
+              coverUrl = await generateChannelThemeCoverWithGemini({
+                channelName: rawName,
+                category: rawCat,
+                description: desc,
+                topicTitle: topicPrompt,
+              });
+            } catch {
+              // fallback cover already set
+            }
+            const ins = db
+              .prepare(
+                `INSERT INTO radio_channels (
+                  slug, name, category, description, format, interaction_mode, dual_host,
+                  host_one_name, host_one_voice, host_two_name, host_two_voice,
+                  topic_prompt, accent_color, cover_image_url, sponsor_name, language_focus,
+                  active_listeners, music_interval_sec, is_active, approval_status, sort_order
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Fenrir', ?, 'Kore', ?, ?, ?, ?, ?, 28, 210, 1, 'pending_review', ?)`
+              )
+              .run(
+                cleanSlug,
+                rawName,
+                rawCat,
+                desc,
+                fmt,
+                mode,
+                mode === 'ai_live_interview' ? 0 : 1,
+                args.hostOneName ? String(args.hostOneName).trim() : 'DJ Mwape',
+                mode === 'ai_live_interview' ? null : args.hostTwoName ? String(args.hostTwoName).trim() : 'Chipo Bwalya',
+                topicPrompt,
+                args.accentColor ? String(args.accentColor).trim() : '#FB923C',
+                coverUrl,
+                args.sponsorName ? String(args.sponsorName).trim() : null,
+                args.languageFocus ? String(args.languageFocus).trim() : 'English with Bemba/Nyanja warmth',
+                maxOrder + 1
+              );
+            const channelId = Number(ins.lastInsertRowid);
+            checkpointDb(db);
+            toolResult = {
+              ok: true,
+              action: 'created',
+              channelId,
+              slug: cleanSlug,
+              name: rawName,
+              category: rawCat,
+              format: fmt,
+              approvalStatus: 'pending_review',
+              coverImageUrl: coverUrl,
+            };
+          } else {
+            const slug = String(args.channelSlug || '').trim();
+            if (!slug) throw new Error('channelSlug is required to update a channel');
+            const ch = db.prepare('SELECT * FROM radio_channels WHERE slug = ?').get(slug) as
+              | Record<string, unknown>
+              | undefined;
+            if (!ch) throw new Error(`Radio channel "${slug}" not found`);
+            const nextName = args.name ? String(args.name).trim() : String(ch.name);
+            const nextCat = args.category ? String(args.category).trim() : String(ch.category);
+            const nextDesc = args.description ? String(args.description).trim() : String(ch.description);
+            const nextPrompt = args.topicPrompt ? String(args.topicPrompt).trim() : String(ch.topic_prompt);
+            const nextMode =
+              args.interactionMode === 'ai_live_interview' || args.interactionMode === 'ai_dual'
+                ? String(args.interactionMode)
+                : String(ch.interaction_mode || 'ai_dual');
+            const nextDual = nextMode === 'ai_live_interview' ? 0 : 1;
+            const nextActive = args.isActive !== undefined ? (Boolean(args.isActive) ? 1 : 0) : Number(ch.is_active);
+            db.prepare(
+              `UPDATE radio_channels
+               SET name = ?, category = ?, description = ?, topic_prompt = ?,
+                   interaction_mode = ?, dual_host = ?, host_one_name = ?, host_two_name = ?,
+                   language_focus = ?, sponsor_name = ?, is_active = ?
+               WHERE id = ?`
+            ).run(
+              nextName,
+              nextCat,
+              nextDesc,
+              nextPrompt,
+              nextMode,
+              nextDual,
+              args.hostOneName ? String(args.hostOneName).trim() : String(ch.host_one_name),
+              nextDual === 0
+                ? null
+                : args.hostTwoName !== undefined
+                ? args.hostTwoName
+                  ? String(args.hostTwoName).trim()
+                  : null
+                : (ch.host_two_name as string | null),
+              args.languageFocus ? String(args.languageFocus).trim() : String(ch.language_focus || 'English'),
+              args.sponsorName !== undefined
+                ? args.sponsorName
+                  ? String(args.sponsorName).trim()
+                  : null
+                : (ch.sponsor_name as string | null),
+              nextActive,
+              Number(ch.id)
+            );
+            db.prepare('DELETE FROM radio_channel_episodes WHERE channel_id = ?').run(Number(ch.id));
+            checkpointDb(db);
+            toolResult = {
+              ok: true,
+              action: 'updated',
+              channelId: Number(ch.id),
+              slug,
+              name: nextName,
+              isActive: nextActive === 1,
+            };
+          }
+        } else if (fc.name === 'create_30min_channel_topic') {
+          const slug = String(args.channelSlug || '').trim();
+          const ch = db.prepare('SELECT * FROM radio_channels WHERE slug = ?').get(slug) as
+            | Record<string, unknown>
+            | undefined;
+          if (!ch) throw new Error(`Radio channel "${slug}" not found`);
+          const topicTitleSeed = String(args.topicTitle || '').trim();
+          const trendContext = String(args.trendContext || '').trim();
+          if (!topicTitleSeed || !trendContext) {
+            throw new Error('topicTitle and trendContext are required for create_30min_channel_topic');
+          }
+          const mode: 'ai_dual' | 'ai_live_interview' =
+            args.interactionMode === 'ai_live_interview' || args.interactionMode === 'ai_dual'
+              ? args.interactionMode
+              : String(ch.interaction_mode) === 'ai_live_interview'
+              ? 'ai_live_interview'
+              : 'ai_dual';
+
+          const presenter = resolvePresenterPersonaByName(
+            args.presenterName ? String(args.presenterName) : String(ch.host_one_name || ''),
+            Number(ch.id)
+          );
+          const cohost =
+            mode === 'ai_dual'
+              ? resolvePresenterPersonaByName(
+                  args.cohostName ? String(args.cohostName) : ch.host_two_name ? String(ch.host_two_name) : null,
+                  Number(ch.id) + 1
+                )
+              : null;
+
+          const eco = buildRadioEcosystemSnapshot(db);
+          const chosenGenre = args.musicGenreFocus ? String(args.musicGenreFocus).trim() : 'Zed Afro-Pop';
+          const musicTrackIds = selectMusicTracksFromPool(
+            eco.musicPoolTracks,
+            Array.isArray(args.musicTrackIds) ? args.musicTrackIds : [],
+            chosenGenre,
+            Number(ch.id),
+            4
+          );
+          const dayNum: 1 | 2 = Number(args.dayNumber) === 2 ? 2 : 1;
+          const scheduledDate = getLusakaCatDateYmd(dayNum - 1);
+          const timeWindow = args.hourSlot ? String(args.hourSlot).trim() : '18:00–18:30 CAT';
+
+          const pkg = await generate30MinRadioTopicPackageWithGemini({
+            channelName: String(ch.name),
+            channelSlug: slug,
+            channelCategory: String(ch.category),
+            languageFocus: ch.language_focus ? String(ch.language_focus) : 'English',
+            topicTitle: topicTitleSeed,
+            trendContext,
+            interactionMode: mode,
+            hostOneName: presenter.name,
+            hostTwoName: cohost?.name || null,
+            sponsorName: ch.sponsor_name ? String(ch.sponsor_name) : null,
+          });
+
+          const rawSourceUrls: TrendSourceLink[] = Array.isArray(args.sourceUrls)
+            ? args.sourceUrls
+                .map((u) => String(u || '').trim())
+                .filter((u) => /^https?:\/\//i.test(u))
+                .map((uri) => ({ title: uri, uri }))
+            : [];
+          for (const s of rawSourceUrls) addFeedbackSource(s.title, s.uri);
+
+          const topicId = insert30MinChannelTopic(db, {
+            channelId: Number(ch.id),
+            title: pkg.title,
+            topicBrief: pkg.topicBrief,
+            scriptGuidance: pkg.scriptGuidance,
+            segments: pkg.segments,
+            trendSources: rawSourceUrls.length > 0 ? rawSourceUrls : collectedSources.slice(0, 4),
+            hourSlot: timeWindow,
+            interactionMode: mode,
+            coverImageUrl: ch.cover_image_url ? String(ch.cover_image_url) : null,
+            createdBy: adminId,
+            durationMinutes: 30,
+            presenterName: presenter.name,
+            presenterVoice: presenter.voice,
+            cohostName: cohost && cohost.name !== presenter.name ? cohost.name : null,
+            cohostVoice: cohost && cohost.name !== presenter.name ? cohost.voice : null,
+            scheduledDate,
+            scheduledDayIndex: dayNum,
+            musicTrackIds,
+          });
+
+          const nextSlotIndex =
+            ((db
+              .prepare('SELECT COUNT(*) as c FROM ai_2day_program_schedule WHERE day_number = ?')
+              .get(dayNum) as { c: number })?.c || 0) + 1;
+
+          const slotId = upsertTwoDayProgramSlot(db, {
+            dayNumber: dayNum,
+            scheduleDate: scheduledDate,
+            slotIndex: nextSlotIndex,
+            timeWindow,
+            channelId: Number(ch.id),
+            topicId,
+            showTitle: pkg.title,
+            topicSummary: pkg.topicBrief,
+            durationMinutes: 30,
+            presenterName: presenter.name,
+            presenterVoice: presenter.voice,
+            cohostName: cohost && cohost.name !== presenter.name ? cohost.name : null,
+            cohostVoice: cohost && cohost.name !== presenter.name ? cohost.voice : null,
+            interactionMode: mode,
+            musicTrackIds,
+            musicGenreFocus: chosenGenre,
+            musicRationale: `Selected ${musicTrackIds.length} ${chosenGenre} tracks from the Music Pool to complement ${pkg.title}.`,
+            advertIds: eco.activeAdverts.slice(0, 1).map((a) => Number(a.id)),
+            trendSourceNote: trendContext.slice(0, 180),
+            adminStatus: 'pending_review',
+            createdBy: adminId,
+          });
+
+          toolResult = {
+            ok: true,
+            topicId,
+            slotId,
+            dayNumber: dayNum,
+            scheduleDate: scheduledDate,
+            timeWindow,
+            channelId: Number(ch.id),
+            channelSlug: slug,
+            channelName: String(ch.name),
+            title: pkg.title,
+            presenterName: presenter.name,
+            cohostName: cohost && cohost.name !== presenter.name ? cohost.name : null,
+            musicTrackIds,
+            durationMinutes: 30,
+            segmentsCount: pkg.segments.length,
+            segments: pkg.segments,
+          };
+        } else if (fc.name === 'schedule_2day_shows_with_music_and_presenters') {
+          const plan = await generateTwoDayProgramPlanWithGemini(db, adminId, {
+            focusArea: args.focusArea ? String(args.focusArea) : undefined,
+            slotsPerDay: args.slotsPerDay ? Number(args.slotsPerDay) : 5,
+            dayNumber: Number(args.dayNumber) === 1 ? 1 : Number(args.dayNumber) === 2 ? 2 : undefined,
+            adminFeedback: args.adminFeedback ? String(args.adminFeedback) : undefined,
+            trendContextSummary: args.trendContextSummary ? String(args.trendContextSummary) : undefined,
+            sources: collectedSources,
+          });
+          for (const s of plan.sources) addFeedbackSource(s.title, s.uri);
+          toolResult = {
+            ok: true,
+            day1Date: plan.day1Date,
+            day2Date: plan.day2Date,
+            summary: plan.summary,
+            createdCount: plan.createdSlots.length,
+            slots: plan.createdSlots.map((sl) => ({
+              slotId: sl.id,
+              dayNumber: sl.dayNumber,
+              scheduleDate: sl.scheduleDate,
+              timeWindow: sl.timeWindow,
+              channelSlug: sl.channelSlug,
+              showTitle: sl.showTitle,
+              presenterName: sl.presenterName,
+              cohostName: sl.cohostName,
+              trackCount: sl.musicTracks.length,
+              musicGenreFocus: sl.musicGenreFocus,
+            })),
+          };
+        } else if (fc.name === 'redo_2day_show_slot') {
+          const slotId = Number(args.slotId);
+          if (!Number.isInteger(slotId) || slotId <= 0) {
+            throw new Error('Valid slotId is required for redo_2day_show_slot');
+          }
+          const redone = await regenerateSingleTwoDaySlotWithGemini(
+            db,
+            adminId,
+            slotId,
+            args.adminFeedback ? String(args.adminFeedback) : undefined
+          );
+          for (const s of redone.sources) addFeedbackSource(s.title, s.uri);
+          toolResult = {
+            ok: true,
+            slotId: redone.slot.id,
+            dayNumber: redone.slot.dayNumber,
+            scheduleDate: redone.slot.scheduleDate,
+            timeWindow: redone.slot.timeWindow,
+            channelSlug: redone.slot.channelSlug,
+            showTitle: redone.slot.showTitle,
+            presenterName: redone.slot.presenterName,
+            cohostName: redone.slot.cohostName,
+            trackCount: redone.slot.musicTracks.length,
+            musicGenreFocus: redone.slot.musicGenreFocus,
+          };
+        } else if (fc.name === 'list_advert_image_pool') {
+          const st = String(args.status || 'available');
+          const statusFilter = st === 'used' || st === 'all' || st === 'archived' ? st : 'available';
+          const items = listAdvertImagePool(db, { status: statusFilter, limit: 50 });
+          toolResult = { ok: true, count: items.length, statusFilter, items };
+        } else if (fc.name === 'auto_create_adverts_from_pool') {
+          const allAvailable = listAdvertImagePool(db, { status: 'available', limit: 30 });
+          const requestedIds = Array.isArray(args.poolIds)
+            ? args.poolIds.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0)
+            : [];
+          const maxCount = Math.max(1, Math.min(5, Number(args.maxCount || 3)));
+          const targets =
+            requestedIds.length > 0
+              ? allAvailable.filter((p) => requestedIds.includes(p.id)).slice(0, maxCount)
+              : allAvailable.slice(0, maxCount);
+
+          if (targets.length === 0) {
+            toolResult = {
+              ok: true,
+              createdCount: 0,
+              message: 'No available images found in the Adverts Image Pool. Ask admin to upload images into the Adverts Pool first.',
+              createdAdverts: [],
+            };
+          } else {
+            const ecosystem = buildRadioEcosystemSnapshot(db);
+            const createdAdverts = [];
+            for (const poolItem of targets) {
+              const placed = await analyzeAndPlacePoolAdvertWithGemini({
+                db,
+                adminId,
+                poolItem,
+                ecosystem,
+                synthesizeAudio: Boolean(args.synthesizeAudio),
+              });
+              for (const s of placed.sources) addFeedbackSource(s.title, s.uri);
+              createdAdverts.push(placed);
+            }
+            toolResult = {
+              ok: true,
+              createdCount: createdAdverts.length,
+              createdAdverts,
+            };
+          }
+        } else if (fc.name === 'audit_radio_channels_health') {
+          const ecosystem = buildRadioEcosystemSnapshot(db);
+          const findings: string[] = [];
+          const channelsNeedingTopics: string[] = [];
+          for (const ch of ecosystem.channels) {
+            const slug = String(ch.slug);
+            const format = String(ch.format);
+            const activeTopics = Number(ch.active_topics_count || 0);
+            if (format === 'podcast_talk' && activeTopics === 0) {
+              channelsNeedingTopics.push(slug);
+              findings.push(`Channel "${String(ch.name)}" (${slug}) has 0 active scheduled topics.`);
+            } else if (format === 'podcast_talk' && activeTopics < 2) {
+              findings.push(`Channel "${String(ch.name)}" (${slug}) has only ${activeTopics} topic — recommend adding fresh 30-min trending topics.`);
+            }
+          }
+          if (ecosystem.advertPoolCounts.available > 0) {
+            findings.push(
+              `${ecosystem.advertPoolCounts.available} image(s) waiting in Adverts Image Pool ready for autonomous advert creation & placement.`
+            );
+          } else {
+            findings.push('Adverts Image Pool currently has 0 available images.');
+          }
+          if (ecosystem.activeAdverts.length === 0) {
+            findings.push('Zero active radio adverts live right now — upload pool images or research a brand.');
+          }
+          toolResult = {
+            ok: true,
+            totalChannels: ecosystem.channels.length,
+            activeChannels: ecosystem.channels.filter((c) => Number(c.is_active) === 1).length,
+            channelsNeedingTopics,
+            advertPoolCounts: ecosystem.advertPoolCounts,
+            activeAdvertsCount: ecosystem.activeAdverts.length,
+            findings,
+          };
         } else {
           throw new Error(`Action ${fc.name} is not whitelisted`);
         }
@@ -4297,9 +6365,91 @@ Execution Guidelines:
     contents.push({ role: 'user', parts: functionResponses });
   }
 
+  const feedbackSummary: AdminFeedbackSummary = {
+    trendsDiscovered: [],
+    channelsManaged: [],
+    topicsCreated: [],
+    twoDaySchedule: [],
+    advertsCreated: [],
+    healthFindings: [],
+  };
+
+  for (const act of actionsExecuted) {
+    const res = (act.result || {}) as Record<string, unknown>;
+    if (act.name === 'search_zambia_social_trends' && Array.isArray(res.trends)) {
+      for (const t of res.trends as Array<Record<string, unknown>>) {
+        feedbackSummary.trendsDiscovered.push({
+          topicTitle: String(t.topicTitle || ''),
+          platformOrSource: String(t.platformOrSource || 'Zambia Social'),
+          recommendedChannelSlug: t.recommendedChannelSlug ? String(t.recommendedChannelSlug) : undefined,
+        });
+      }
+    } else if (act.name === 'auto_manage_channel' && res.ok) {
+      feedbackSummary.channelsManaged.push({
+        slug: String(res.slug || ''),
+        name: String(res.name || ''),
+        action: String(res.action || 'updated'),
+        summary: `${String(res.action || 'updated')} radio channel (${String(res.slug || '')})`,
+      });
+    } else if (act.name === 'create_30min_channel_topic' && res.ok) {
+      feedbackSummary.topicsCreated.push({
+        topicId: Number(res.topicId || 0),
+        channelSlug: String(res.channelSlug || ''),
+        title: String(res.title || ''),
+        durationMinutes: Number(res.durationMinutes || 30),
+      });
+      if (res.slotId) {
+        feedbackSummary.twoDaySchedule.push({
+          slotId: Number(res.slotId),
+          dayNumber: Number(res.dayNumber) === 2 ? 2 : 1,
+          scheduleDate: String(res.scheduleDate || getLusakaCatDateYmd(0)),
+          timeWindow: String(res.timeWindow || '18:00–18:30 CAT'),
+          channelSlug: String(res.channelSlug || ''),
+          showTitle: String(res.title || ''),
+          presenterName: String(res.presenterName || 'DJ Mwape'),
+          cohostName: res.cohostName ? String(res.cohostName) : null,
+          trackCount: Array.isArray(res.musicTrackIds) ? res.musicTrackIds.length : 0,
+        });
+      }
+    } else if (act.name === 'schedule_2day_shows_with_music_and_presenters' && Array.isArray(res.slots)) {
+      for (const sl of res.slots as Array<Record<string, unknown>>) {
+        feedbackSummary.twoDaySchedule.push({
+          slotId: Number(sl.slotId || 0),
+          dayNumber: Number(sl.dayNumber) === 2 ? 2 : 1,
+          scheduleDate: String(sl.scheduleDate || ''),
+          timeWindow: String(sl.timeWindow || ''),
+          channelSlug: String(sl.channelSlug || ''),
+          showTitle: String(sl.showTitle || ''),
+          presenterName: String(sl.presenterName || ''),
+          cohostName: sl.cohostName ? String(sl.cohostName) : null,
+          trackCount: Number(sl.trackCount || 0),
+          musicGenreFocus: sl.musicGenreFocus ? String(sl.musicGenreFocus) : null,
+        });
+      }
+    } else if (act.name === 'auto_create_adverts_from_pool' && Array.isArray(res.createdAdverts)) {
+      for (const ad of res.createdAdverts as Array<Record<string, unknown>>) {
+        feedbackSummary.advertsCreated.push({
+          advertId: Number(ad.advertId || 0),
+          poolId: ad.poolId ? Number(ad.poolId) : undefined,
+          brandName: String(ad.brandName || ''),
+          title: String(ad.title || ''),
+          targetChannelSlugs: Array.isArray(ad.targetChannelSlugs) ? ad.targetChannelSlugs.map(String) : [],
+          matchedGenres: Array.isArray(ad.matchedGenres) ? ad.matchedGenres.map(String) : [],
+          placementRationale: String(ad.placementRationale || ''),
+          imageUrl: String(ad.imageUrl || ''),
+        });
+      }
+    } else if (act.name === 'audit_radio_channels_health' && Array.isArray(res.findings)) {
+      feedbackSummary.healthFindings.push(...(res.findings as string[]).map(String));
+    }
+  }
+
   return {
     reply: finalReply,
     actionsExecuted,
+    sources: collectedSources.slice(0, 10),
+    feedbackSummary,
   };
 }
+
 

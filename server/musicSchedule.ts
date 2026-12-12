@@ -4,6 +4,8 @@ import { getCatClockSnapshot } from './clock.ts';
 import { getSettingString } from './ledger.ts';
 import { normalizeCanonicalGenre } from '../shared/musicGenres.ts';
 
+import { RADIO_PRESENTERS } from './ai.ts';
+
 export type LiveMusicQueueMode = 'scheduled' | 'manual' | 'all_shuffled';
 
 export interface MusicDaypartRecord {
@@ -16,6 +18,10 @@ export interface MusicDaypartRecord {
   shuffleMode: boolean;
   isActive: boolean;
   sortOrder: number;
+  presenterName: string | null;
+  presenterVoice: string | null;
+  cohostName: string | null;
+  cohostVoice: string | null;
 }
 
 export interface LiveMusicScheduleState {
@@ -31,6 +37,14 @@ export interface LiveMusicScheduleState {
   currentTrackIndex: number;
   trackElapsedSec: number;
   nextTrackId: number | null;
+  activePresenterName: string;
+  activePresenterVoice: string;
+  activeCohostName: string | null;
+  activeCohostVoice: string | null;
+  stationPresenterName: string;
+  stationPresenterVoice: string;
+  stationCohostName: string | null;
+  stationCohostVoice: string | null;
   dayparts: MusicDaypartRecord[];
 }
 
@@ -51,6 +65,22 @@ interface DaypartRow {
   shuffle_mode: number;
   is_active: number;
   sort_order: number;
+  presenter_name: string | null;
+  presenter_voice: string | null;
+  cohost_name: string | null;
+  cohost_voice: string | null;
+}
+
+function resolvePresenterMeta(rawName: string | null | undefined): { name: string | null; voice: string | null } {
+  const clean = (rawName || '').trim();
+  if (!clean) return { name: null, voice: null };
+  const matched = RADIO_PRESENTERS.find(
+    (p) => p.name.toLowerCase() === clean.toLowerCase() || p.voice.toLowerCase() === clean.toLowerCase()
+  );
+  return {
+    name: matched ? matched.name : clean,
+    voice: matched ? matched.voice : 'Puck',
+  };
 }
 
 function parseJsonNumArray(raw: string | null | undefined): number[] {
@@ -86,6 +116,10 @@ function mapDaypartRow(r: DaypartRow): MusicDaypartRecord {
     shuffleMode: r.shuffle_mode === 1,
     isActive: r.is_active === 1,
     sortOrder: r.sort_order,
+    presenterName: r.presenter_name ? String(r.presenter_name) : null,
+    presenterVoice: r.presenter_voice ? String(r.presenter_voice) : null,
+    cohostName: r.cohost_name ? String(r.cohost_name) : null,
+    cohostVoice: r.cohost_voice ? String(r.cohost_voice) : null,
   };
 }
 
@@ -250,6 +284,39 @@ export function resolveLiveMusicSchedule(db: DatabaseSync): LiveMusicScheduleSta
     }
   }
 
+  const stationChannel = db
+    .prepare(
+      `SELECT host_one_name, host_one_voice, host_two_name, host_two_voice, dual_host
+       FROM radio_channels
+       WHERE slug = 'zoin-music'
+       LIMIT 1`
+    )
+    .get() as
+    | {
+        host_one_name: string | null;
+        host_one_voice: string | null;
+        host_two_name: string | null;
+        host_two_voice: string | null;
+        dual_host: number | null;
+      }
+    | undefined;
+
+  const stationPresenterName = stationChannel?.host_one_name?.trim() || 'DJ Mwape';
+  const stationPresenterVoice = stationChannel?.host_one_voice?.trim() || 'Puck';
+  const stationCohostName = stationChannel?.host_two_name ? String(stationChannel.host_two_name).trim() : null;
+  const stationCohostVoice = stationChannel?.host_two_voice ? String(stationChannel.host_two_voice).trim() : null;
+
+  const activePresenterName = activeDaypart?.presenterName || stationPresenterName;
+  const activePresenterVoice = activeDaypart?.presenterVoice || stationPresenterVoice;
+  const activeCohostName =
+    activeDaypart?.presenterName
+      ? activeDaypart.cohostName
+      : stationCohostName;
+  const activeCohostVoice =
+    activeDaypart?.presenterName
+      ? activeDaypart.cohostVoice
+      : stationCohostVoice;
+
   return {
     mode,
     catHour: cat.catHour,
@@ -263,6 +330,14 @@ export function resolveLiveMusicSchedule(db: DatabaseSync): LiveMusicScheduleSta
     currentTrackIndex,
     trackElapsedSec,
     nextTrackId,
+    activePresenterName,
+    activePresenterVoice,
+    activeCohostName,
+    activeCohostVoice,
+    stationPresenterName,
+    stationPresenterVoice,
+    stationCohostName,
+    stationCohostVoice,
     dayparts,
   };
 }
@@ -302,11 +377,13 @@ export function createMusicScheduleRouter(
 
   router.put('/queue', (req: AuthLikeRequest, res) => {
     try {
-      const { mode, manualQueueIds, daypartOverrideId, resetAnchor } = req.body as {
+      const { mode, manualQueueIds, daypartOverrideId, resetAnchor, presenterName, cohostName } = req.body as {
         mode?: LiveMusicQueueMode;
         manualQueueIds?: number[];
         daypartOverrideId?: number | null;
         resetAnchor?: boolean;
+        presenterName?: string;
+        cohostName?: string | null;
       };
 
       if (mode && (mode === 'scheduled' || mode === 'manual' || mode === 'all_shuffled')) {
@@ -330,6 +407,42 @@ export function createMusicScheduleRouter(
         );
       }
 
+      if (presenterName !== undefined || cohostName !== undefined) {
+        const zoinMusic = db
+          .prepare(`SELECT id, host_one_name, host_one_voice, host_two_name, host_two_voice FROM radio_channels WHERE slug = 'zoin-music' LIMIT 1`)
+          .get() as
+          | {
+              id: number;
+              host_one_name: string;
+              host_one_voice: string;
+              host_two_name: string | null;
+              host_two_voice: string | null;
+            }
+          | undefined;
+
+        if (zoinMusic) {
+          const pMeta =
+            presenterName !== undefined
+              ? resolvePresenterMeta(presenterName)
+              : { name: zoinMusic.host_one_name, voice: zoinMusic.host_one_voice };
+          const cMeta =
+            cohostName !== undefined
+              ? resolvePresenterMeta(cohostName)
+              : { name: zoinMusic.host_two_name, voice: zoinMusic.host_two_voice };
+
+          const nextHostOne = pMeta.name || zoinMusic.host_one_name || 'DJ Mwape';
+          const nextVoiceOne = pMeta.voice || zoinMusic.host_one_voice || 'Puck';
+          const nextHostTwo = cMeta.name && cMeta.name !== nextHostOne ? cMeta.name : null;
+          const nextVoiceTwo = nextHostTwo ? cMeta.voice || 'Kore' : null;
+
+          db.prepare(
+            `UPDATE radio_channels
+             SET host_one_name = ?, host_one_voice = ?, host_two_name = ?, host_two_voice = ?, dual_host = ?
+             WHERE id = ?`
+          ).run(nextHostOne, nextVoiceOne, nextHostTwo, nextVoiceTwo, nextHostTwo ? 1 : 0, zoinMusic.id);
+        }
+      }
+
       if (resetAnchor) {
         upsertSetting(
           db,
@@ -343,6 +456,8 @@ export function createMusicScheduleRouter(
         mode,
         count: Array.isArray(manualQueueIds) ? manualQueueIds.length : undefined,
         daypartOverrideId,
+        presenterName,
+        cohostName,
       });
       checkpointDb(db);
 
@@ -433,15 +548,18 @@ export function createMusicScheduleRouter(
 
   router.post('/dayparts', (req: AuthLikeRequest, res) => {
     try {
-      const { name, startHour, endHour, genres, trackIds, shuffleMode, isActive } = req.body as {
-        name?: string;
-        startHour?: number;
-        endHour?: number;
-        genres?: string[];
-        trackIds?: number[];
-        shuffleMode?: boolean;
-        isActive?: boolean;
-      };
+      const { name, startHour, endHour, genres, trackIds, shuffleMode, isActive, presenterName, cohostName } =
+        req.body as {
+          name?: string;
+          startHour?: number;
+          endHour?: number;
+          genres?: string[];
+          trackIds?: number[];
+          shuffleMode?: boolean;
+          isActive?: boolean;
+          presenterName?: string | null;
+          cohostName?: string | null;
+        };
 
       if (!name || !name.trim()) {
         res.status(400).json({ error: 'Daypart name is required' });
@@ -454,12 +572,16 @@ export function createMusicScheduleRouter(
       const cleanTracks = Array.isArray(trackIds)
         ? Array.from(new Set(trackIds.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0)))
         : [];
+      const pMeta = resolvePresenterMeta(presenterName);
+      const rawCohost = resolvePresenterMeta(cohostName);
+      const cName = rawCohost.name && rawCohost.name !== pMeta.name ? rawCohost.name : null;
+      const cVoice = cName ? rawCohost.voice : null;
       const maxOrder = (db.prepare('SELECT COALESCE(MAX(sort_order), 0) as m FROM radio_music_dayparts').get() as { m: number }).m;
 
       const ins = db
         .prepare(
-          `INSERT INTO radio_music_dayparts (name, start_hour, end_hour, genres_json, track_ids_json, shuffle_mode, is_active, sort_order)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO radio_music_dayparts (name, start_hour, end_hour, genres_json, track_ids_json, shuffle_mode, is_active, sort_order, presenter_name, presenter_voice, cohost_name, cohost_voice)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           name.trim(),
@@ -469,13 +591,19 @@ export function createMusicScheduleRouter(
           JSON.stringify(cleanTracks),
           shuffleMode ? 1 : 0,
           isActive === false ? 0 : 1,
-          maxOrder + 1
+          maxOrder + 1,
+          pMeta.name,
+          pMeta.voice,
+          cName,
+          cVoice
         );
 
       writeAuditLog(db, req.user?.id ?? null, 'admin', 'CREATE_MUSIC_DAYPART', 'radio_music_daypart', Number(ins.lastInsertRowid), {
         name: name.trim(),
         sh,
         eh,
+        presenterName: pMeta.name,
+        cohostName: cName,
       });
       checkpointDb(db);
 
@@ -494,15 +622,18 @@ export function createMusicScheduleRouter(
         return;
       }
 
-      const { name, startHour, endHour, genres, trackIds, shuffleMode, isActive } = req.body as {
-        name?: string;
-        startHour?: number;
-        endHour?: number;
-        genres?: string[];
-        trackIds?: number[];
-        shuffleMode?: boolean;
-        isActive?: boolean;
-      };
+      const { name, startHour, endHour, genres, trackIds, shuffleMode, isActive, presenterName, cohostName } =
+        req.body as {
+          name?: string;
+          startHour?: number;
+          endHour?: number;
+          genres?: string[];
+          trackIds?: number[];
+          shuffleMode?: boolean;
+          isActive?: boolean;
+          presenterName?: string | null;
+          cohostName?: string | null;
+        };
 
       const nextName = name !== undefined && name.trim() ? name.trim() : existing.name;
       const nextStart = startHour !== undefined ? Math.max(0, Math.min(23, Number(startHour))) : existing.start_hour;
@@ -516,13 +647,42 @@ export function createMusicScheduleRouter(
       const nextShuffle = shuffleMode !== undefined ? (shuffleMode ? 1 : 0) : existing.shuffle_mode;
       const nextActive = isActive !== undefined ? (isActive ? 1 : 0) : existing.is_active;
 
+      const pMeta =
+        presenterName !== undefined
+          ? resolvePresenterMeta(presenterName)
+          : { name: existing.presenter_name, voice: existing.presenter_voice };
+      const rawCohost =
+        cohostName !== undefined
+          ? resolvePresenterMeta(cohostName)
+          : { name: existing.cohost_name, voice: existing.cohost_voice };
+      const nextCohost = rawCohost.name && rawCohost.name !== pMeta.name ? rawCohost.name : null;
+      const nextCohostVoice = nextCohost ? rawCohost.voice : null;
+
       db.prepare(
         `UPDATE radio_music_dayparts
-         SET name = ?, start_hour = ?, end_hour = ?, genres_json = ?, track_ids_json = ?, shuffle_mode = ?, is_active = ?, updated_at = datetime('now')
+         SET name = ?, start_hour = ?, end_hour = ?, genres_json = ?, track_ids_json = ?, shuffle_mode = ?, is_active = ?,
+             presenter_name = ?, presenter_voice = ?, cohost_name = ?, cohost_voice = ?, updated_at = datetime('now')
          WHERE id = ?`
-      ).run(nextName, nextStart, nextEnd, nextGenres, nextTracks, nextShuffle, nextActive, id);
+      ).run(
+        nextName,
+        nextStart,
+        nextEnd,
+        nextGenres,
+        nextTracks,
+        nextShuffle,
+        nextActive,
+        pMeta.name,
+        pMeta.voice,
+        nextCohost,
+        nextCohostVoice,
+        id
+      );
 
-      writeAuditLog(db, req.user?.id ?? null, 'admin', 'UPDATE_MUSIC_DAYPART', 'radio_music_daypart', id, { name: nextName });
+      writeAuditLog(db, req.user?.id ?? null, 'admin', 'UPDATE_MUSIC_DAYPART', 'radio_music_daypart', id, {
+        name: nextName,
+        presenterName: pMeta.name,
+        cohostName: nextCohost,
+      });
       checkpointDb(db);
 
       res.json({ ok: true, schedule: resolveLiveMusicSchedule(db) });

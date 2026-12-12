@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ShieldCheck, Smartphone, X, Lock, Building2 } from 'lucide-react';
 import { UserProfile } from '../types';
 import { detectZambianCarrier } from '../utils/zambiaPhone';
+import { signInWithGooglePopup, syncFirebaseUserProfile } from '../firebase';
 
 interface AuthSheetProps {
   open: boolean;
@@ -124,6 +125,34 @@ export const AuthSheet: React.FC<AuthSheetProps> = ({
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Demo sign-in failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const { user: fbUser, idToken } = await signInWithGooglePopup();
+      const res = await fetch('/api/auth/firebase-google', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Google sign-in failed');
+      await syncFirebaseUserProfile({
+        uid: fbUser.uid,
+        displayName: data.user?.display_name || fbUser.displayName || 'Zoin Listener',
+        email: fbUser.email,
+        role: data.user?.role || 'shopper',
+      }).catch(() => {});
+      onAuthenticated(data.token, data.user);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Google sign-in cancelled or failed');
     } finally {
       setBusy(false);
     }
@@ -287,6 +316,15 @@ export const AuthSheet: React.FC<AuthSheetProps> = ({
               {busy ? 'Signing in...' : 'Sign in'}
             </button>
 
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleGoogleSignIn()}
+              className="w-full min-h-[44px] rounded-xl border border-white/15 bg-white/8 hover:bg-white/15 text-xs font-semibold text-white flex items-center justify-center gap-2 disabled:opacity-50"
+            >
+              <span>Continue with Google</span>
+            </button>
+
             <div className="pt-3 border-t border-white/10 space-y-2">
               <p className="text-xs text-white/60">Quick workspace preview accounts</p>
               <div className="grid grid-cols-2 gap-2">
@@ -414,6 +452,14 @@ export const AuthSheet: React.FC<AuthSheetProps> = ({
                 : role === 'brand'
                 ? 'Create Brand Account'
                 : 'Create Shopper Account'}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleGoogleSignIn()}
+              className="w-full min-h-[44px] rounded-xl border border-white/15 bg-white/8 hover:bg-white/15 text-xs font-semibold text-white flex items-center justify-center gap-2 disabled:opacity-50"
+            >
+              <span>Sign up with Google</span>
             </button>
           </form>
         )}

@@ -7,6 +7,7 @@ import {
   Clock,
   Disc3,
   ListMusic,
+  Mic,
   Play,
   Plus,
   Radio,
@@ -15,7 +16,7 @@ import {
   Shuffle,
   Trash2,
 } from 'lucide-react';
-import { LiveMusicQueueMode, LiveMusicScheduleState, MusicDaypartRecord } from '../types';
+import { LiveMusicQueueMode, LiveMusicScheduleState, MusicDaypartRecord, RadioPresenterOption } from '../types';
 import { AdminTrackItem } from './RadioAdminWorkspace';
 import { CANONICAL_MUSIC_GENRES } from '../../shared/musicGenres';
 
@@ -23,9 +24,18 @@ interface LiveMusicSchedulePanelProps {
   token: string;
   schedule?: LiveMusicScheduleState;
   tracks: AdminTrackItem[];
+  presenters?: RadioPresenterOption[];
   onReloadOverview: () => Promise<void>;
   onRefreshGlobal: () => void;
 }
+
+const DEFAULT_PRESENTERS: RadioPresenterOption[] = [
+  { name: 'DJ Mwape', voice: 'Puck', tagline: 'Lusaka Drive Host' },
+  { name: 'Chipo Bwalya', voice: 'Kore', tagline: 'Evening Soul & Afro-Pop' },
+  { name: 'Bungu Mutale', voice: 'Charon', tagline: 'Late-Night Kalindula & Chill' },
+  { name: 'Tasha Phiri', voice: 'Zephyr', tagline: 'Copperbelt Energy & Hits' },
+  { name: 'Musonda Tembo', voice: 'Fenrir', tagline: 'Morning News & Economy' },
+];
 
 const GENRE_OPTIONS = [...CANONICAL_MUSIC_GENRES];
 
@@ -40,9 +50,12 @@ export const LiveMusicSchedulePanel: React.FC<LiveMusicSchedulePanelProps> = ({
   token,
   schedule,
   tracks,
+  presenters,
   onReloadOverview,
   onRefreshGlobal,
 }) => {
+  const presenterOptions = presenters && presenters.length > 0 ? presenters : DEFAULT_PRESENTERS;
+
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [modeDraft, setModeDraft] = useState<LiveMusicQueueMode>(schedule?.mode || 'scheduled');
@@ -50,6 +63,10 @@ export const LiveMusicSchedulePanel: React.FC<LiveMusicSchedulePanelProps> = ({
   const [overrideIdDraft, setOverrideIdDraft] = useState<string>(
     schedule?.daypartOverrideId ? String(schedule.daypartOverrideId) : ''
   );
+  const [stationPresenterDraft, setStationPresenterDraft] = useState<string>(
+    schedule?.stationPresenterName || 'DJ Mwape'
+  );
+  const [stationCohostDraft, setStationCohostDraft] = useState<string>(schedule?.stationCohostName || '');
   const [trackToAddId, setTrackToAddId] = useState<string>(() => (tracks[0] ? String(tracks[0].id) : ''));
 
   // Daypart editor state
@@ -58,6 +75,8 @@ export const LiveMusicSchedulePanel: React.FC<LiveMusicSchedulePanelProps> = ({
   const [dpStartHour, setDpStartHour] = useState('6');
   const [dpEndHour, setDpEndHour] = useState('12');
   const [dpGenres, setDpGenres] = useState<string[]>(['Zed Afro-Pop']);
+  const [dpPresenterName, setDpPresenterName] = useState('');
+  const [dpCohostName, setDpCohostName] = useState('');
   const [dpShuffle, setDpShuffle] = useState(false);
   const [dpActive, setDpActive] = useState(true);
   const [showDaypartForm, setShowDaypartForm] = useState(false);
@@ -65,13 +84,15 @@ export const LiveMusicSchedulePanel: React.FC<LiveMusicSchedulePanelProps> = ({
   // Sync local drafts when schedule prop changes noticeably
   const scheduleSignature = `${schedule?.mode || ''}:${(schedule?.manualQueueIds || []).join(',')}:${
     schedule?.daypartOverrideId ?? ''
-  }`;
+  }:${schedule?.stationPresenterName || ''}:${schedule?.stationCohostName || ''}`;
   const [lastSig, setLastSig] = useState(scheduleSignature);
   if (scheduleSignature !== lastSig && schedule) {
     setLastSig(scheduleSignature);
     setModeDraft(schedule.mode);
     setManualQueueDraft(schedule.manualQueueIds || []);
     setOverrideIdDraft(schedule.daypartOverrideId ? String(schedule.daypartOverrideId) : '');
+    setStationPresenterDraft(schedule.stationPresenterName || 'DJ Mwape');
+    setStationCohostDraft(schedule.stationCohostName || '');
   }
 
   const trackById = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
@@ -79,17 +100,21 @@ export const LiveMusicSchedulePanel: React.FC<LiveMusicSchedulePanelProps> = ({
   const nextTrack = schedule?.nextTrackId ? trackById.get(schedule.nextTrackId) || null : null;
   const dayparts = schedule?.dayparts || [];
   const orderedIds = schedule?.orderedTrackIds || [];
+  const activePresenterName = schedule?.activePresenterName || stationPresenterDraft || 'DJ Mwape';
+  const activeCohostName = schedule?.activeCohostName ?? (stationCohostDraft || null);
 
   const apiCall = async (url: string, method: string, body: unknown, okText: string) => {
     setBusy(true);
     setFeedback(null);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token && token !== '__cookie__') {
+        headers.Authorization = `Bearer ${token}`;
+      }
       const res = await fetch(url, {
         method,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        credentials: 'include',
+        headers,
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
       const out = (await res.json().catch(() => ({}))) as { error?: string };
@@ -112,9 +137,11 @@ export const LiveMusicSchedulePanel: React.FC<LiveMusicSchedulePanelProps> = ({
         mode: modeDraft,
         manualQueueIds: manualQueueDraft,
         daypartOverrideId: overrideIdDraft ? Number(overrideIdDraft) : null,
+        presenterName: stationPresenterDraft,
+        cohostName: stationCohostDraft || null,
         resetAnchor,
       },
-      resetAnchor ? 'Saved schedule and synced live broadcast clock.' : 'Live music schedule and queue saved.'
+      resetAnchor ? 'Saved schedule, presenters, and synced live broadcast clock.' : 'Live music schedule, queue & presenters saved.'
     );
   };
 
@@ -147,6 +174,8 @@ export const LiveMusicSchedulePanel: React.FC<LiveMusicSchedulePanelProps> = ({
     setDpStartHour(String(dp.startHour));
     setDpEndHour(String(dp.endHour));
     setDpGenres(dp.genres);
+    setDpPresenterName(dp.presenterName || '');
+    setDpCohostName(dp.cohostName || '');
     setDpShuffle(dp.shuffleMode);
     setDpActive(dp.isActive);
     setShowDaypartForm(true);
@@ -158,6 +187,8 @@ export const LiveMusicSchedulePanel: React.FC<LiveMusicSchedulePanelProps> = ({
     setDpStartHour('12');
     setDpEndHour('16');
     setDpGenres(['Zed Afro-Pop']);
+    setDpPresenterName('');
+    setDpCohostName('');
     setDpShuffle(false);
     setDpActive(true);
     setShowDaypartForm(true);
@@ -171,6 +202,8 @@ export const LiveMusicSchedulePanel: React.FC<LiveMusicSchedulePanelProps> = ({
       startHour: Number(dpStartHour),
       endHour: Number(dpEndHour),
       genres: dpGenres,
+      presenterName: dpPresenterName.trim() || null,
+      cohostName: dpPresenterName.trim() ? dpCohostName.trim() || null : null,
       shuffleMode: dpShuffle,
       isActive: dpActive,
     };
@@ -252,6 +285,13 @@ export const LiveMusicSchedulePanel: React.FC<LiveMusicSchedulePanelProps> = ({
                     )} / ${formatDuration(currentTrack.duration_sec)}`
                   : 'Upload tracks in Music Library'}
               </div>
+              <div className="text-[11px] text-amber-300 font-semibold flex items-center gap-1.5 mt-1 truncate">
+                <Mic className="h-3 w-3 shrink-0" />
+                <span>
+                  On-Air Presenter: {activePresenterName}
+                  {activeCohostName ? ` & ${activeCohostName}` : ''}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -279,7 +319,7 @@ export const LiveMusicSchedulePanel: React.FC<LiveMusicSchedulePanelProps> = ({
           </div>
         </div>
 
-        {/* Rotation Mode + Override Controls */}
+        {/* Rotation Mode + Radio Presenters + Override Controls */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
           <div className="lg:col-span-6 space-y-1.5">
             <label className="text-xs font-semibold text-white/80 block">Live Station Mode</label>
@@ -341,6 +381,56 @@ export const LiveMusicSchedulePanel: React.FC<LiveMusicSchedulePanelProps> = ({
             >
               <RotateCcw className="h-3.5 w-3.5" />
             </button>
+          </div>
+        </div>
+
+        {/* Radio Presenters Deck Control */}
+        <div className="rounded-2xl bg-[#171722] border border-white/10 p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+          <div className="md:col-span-4 space-y-1">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300">
+              <Mic className="h-3.5 w-3.5" />
+              <span>Radio Presenters (Live Music Mix)</span>
+            </div>
+            <p className="text-[11px] text-[#9E97B0]">
+              Default DJ &amp; co-host for live song intros, shout-outs, and caller breaks (unless overridden by a CAT Daypart below).
+            </p>
+          </div>
+
+          <div className="md:col-span-4 space-y-1">
+            <label className="text-[11px] font-semibold text-white/75 block">Lead Radio Presenter</label>
+            <select
+              value={stationPresenterDraft}
+              onChange={(e) => {
+                const next = e.target.value;
+                setStationPresenterDraft(next);
+                if (stationCohostDraft === next) setStationCohostDraft('');
+              }}
+              className="w-full min-h-[40px] rounded-xl bg-[#0B0B10] border border-white/15 px-3 text-xs text-white"
+            >
+              {presenterOptions.map((p) => (
+                <option key={p.name} value={p.name}>
+                  {p.name} ({p.voice} · {p.tagline})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-4 space-y-1">
+            <label className="text-[11px] font-semibold text-white/75 block">Co-Host (Optional Dual Studio)</label>
+            <select
+              value={stationCohostDraft}
+              onChange={(e) => setStationCohostDraft(e.target.value)}
+              className="w-full min-h-[40px] rounded-xl bg-[#0B0B10] border border-white/15 px-3 text-xs text-white"
+            >
+              <option value="">Solo Presenter Only</option>
+              {presenterOptions
+                .filter((p) => p.name !== stationPresenterDraft)
+                .map((p) => (
+                  <option key={p.name} value={p.name}>
+                    {p.name} ({p.voice} · {p.tagline})
+                  </option>
+                ))}
+            </select>
           </div>
         </div>
       </div>
@@ -568,6 +658,46 @@ export const LiveMusicSchedulePanel: React.FC<LiveMusicSchedulePanelProps> = ({
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="text-[11px] text-white/70 block">Daypart Radio Presenter</label>
+                  <select
+                    value={dpPresenterName}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setDpPresenterName(next);
+                      if (!next || dpCohostName === next) setDpCohostName('');
+                    }}
+                    className="w-full min-h-[38px] rounded-xl bg-white/5 border border-white/15 px-2.5 text-xs text-white"
+                  >
+                    <option value="">Follow Station Default ({stationPresenterDraft})</option>
+                    {presenterOptions.map((p) => (
+                      <option key={p.name} value={p.name}>
+                        {p.name} ({p.voice})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] text-white/70 block">Daypart Co-Host (Optional)</label>
+                  <select
+                    value={dpCohostName}
+                    disabled={!dpPresenterName}
+                    onChange={(e) => setDpCohostName(e.target.value)}
+                    className="w-full min-h-[38px] rounded-xl bg-white/5 border border-white/15 px-2.5 text-xs text-white disabled:opacity-45"
+                  >
+                    <option value="">Solo Presenter</option>
+                    {presenterOptions
+                      .filter((p) => p.name !== dpPresenterName)
+                      .map((p) => (
+                        <option key={p.name} value={p.name}>
+                          {p.name} ({p.voice})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </div>
+
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <div className="flex items-center gap-4 text-xs text-white/80">
                   <label className="flex items-center gap-1.5 cursor-pointer">
@@ -622,6 +752,14 @@ export const LiveMusicSchedulePanel: React.FC<LiveMusicSchedulePanelProps> = ({
                       <div className="text-[11px] font-mono-num text-amber-300 mt-0.5">
                         {String(dp.startHour).padStart(2, '0')}:00 – {String(dp.endHour).padStart(2, '0')}:00 CAT
                         {dp.shuffleMode ? ' · Shuffled' : ''}
+                      </div>
+                      <div className="text-[11px] text-white/75 flex items-center gap-1 mt-0.5 truncate">
+                        <Mic className="h-3 w-3 text-amber-300 shrink-0" />
+                        <span>
+                          {dp.presenterName
+                            ? `${dp.presenterName}${dp.cohostName ? ` & ${dp.cohostName}` : ''}`
+                            : `Station Default (${stationPresenterDraft})`}
+                        </span>
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
